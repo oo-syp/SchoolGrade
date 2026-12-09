@@ -6,6 +6,7 @@
   SchoolGrade.exe --port 8090     — другой порт
   SchoolGrade.exe --data D:\\SG    — папка с данными
   SchoolGrade.exe --local         — доступ только с этого компьютера
+  SchoolGrade.exe --headless      — сервер без окна (автозапуск через планировщик заданий)
   SchoolGrade.exe --service       — запуск диспетчером служб Windows (вручную не использовать)
   SchoolGrade.exe --service-install / --service-remove / --service-start / --service-stop  (права администратора)
 """
@@ -186,7 +187,7 @@ def run_gui(app, srv, cfg, data_dir):
 
     def quit_app():
         if service_on():
-            messagebox.showinfo(APP_NAME, "Включён запуск как служба Windows, поэтому закрыть программу крестиком нельзя.\n\n"
+            messagebox.showinfo(APP_NAME, "Включён автозапуск (служба Windows или задание планировщика), поэтому закрыть программу крестиком нельзя.\n\n"
                                 "Остановить сервер можно только в «Диспетчере задач» (от имени администратора) "
                                 "или в services.msc (служба «SchoolGrade»).")
             return
@@ -206,7 +207,7 @@ def run_gui(app, srv, cfg, data_dir):
     svc = tk.LabelFrame(root, text=" Служба Windows ", bg=bg, font=("Segoe UI", 9, "bold"), padx=10, pady=6)
     svc.pack(fill="x", padx=16, pady=8)
     var = tk.BooleanVar(value=service_on())
-    chk = tk.Checkbutton(svc, text="Запускать как службу Windows (автозагрузка)", variable=var, bg=bg, font=("Segoe UI", 10))
+    chk = tk.Checkbutton(svc, text="Запускать при старте Windows (автозагрузка)", variable=var, bg=bg, font=("Segoe UI", 10))
     chk.pack(anchor="w")
     svc_lbl = tk.Label(svc, text="", bg=bg, fg="#555", font=("Segoe UI", 8), justify="left", wraplength=520)
     svc_lbl.pack(anchor="w")
@@ -246,22 +247,31 @@ def run_gui(app, srv, cfg, data_dir):
             messagebox.showinfo(APP_NAME, "Службы Windows доступны только в Windows.")
             var.set(False)
             return
-        if want == now:
+        if want == now and not (want and winservice.status() == "stopped"):
             messagebox.showinfo(APP_NAME, "Изменений нет.")
-            return
+            return                                   # если автозапуск установлен, но остановлен — «Применить» переустанавливает его
         base = '--data "%s" --port %d' % (data_dir, int(cfg["port"]))
         if want:
             stop_local()                       # освободить порт для службы
             code = winservice.run_elevated("--service-install " + base)
-            for _ in range(30):
+            for _ in range(60):
                 if winservice.status() == "running":
                     break
                 time.sleep(0.5)
-            if code == 0 and winservice.status() == "running":
-                messagebox.showinfo(APP_NAME, "Служба установлена и запущена. Теперь сервер стартует вместе с компьютером.")
+            if winservice.status() == "running":
+                messagebox.showinfo(APP_NAME, "Автозапуск настроен, сервер работает в фоне и будет стартовать вместе с компьютером "
+                                    "(до входа пользователя в систему).")
             else:
                 var.set(False)
-                messagebox.showerror(APP_NAME, "Службу установить не удалось (нужны права администратора — подтвердите запрос Windows).")
+                why = ""
+                try:
+                    with open(os.path.join(data_dir, "service_cmd.log"), encoding="utf-8") as f:
+                        why = f.read().strip()
+                except OSError:
+                    pass
+                if code is None:
+                    why = "Запрос прав администратора отклонён или не подтверждён."
+                messagebox.showerror(APP_NAME, "Автозапуск настроить не удалось.\n\n%s\n\nПодробности: файл service.log и service_cmd.log в папке данных." % (why or "Причина неизвестна."))
                 restart_local()
         else:
             code = winservice.run_elevated("--service-remove")
@@ -310,7 +320,39 @@ def _service_cmd(args, data_dir, cfg):
     else:
         ok, msg = winservice.stop()
     print(msg)
+    try:    # окно программы показывает причину, если запрос выполнялся в отдельном процессе с правами администратора
+        with open(os.path.join(data_dir, "service_cmd.log"), "w", encoding="utf-8") as f:
+            f.write(("OK: " if ok else "ОШИБКА: ") + msg + "\n")
+    except OSError:
+        pass
     return 0 if ok else 1
+
+
+def run_headless(data_dir, cfg):
+    """Сервер без окна (автозапуск через планировщик заданий): журнал в service.log, работает до завершения процесса."""
+    log = open(os.path.join(data_dir, "service.log"), "a", encoding="utf-8", buffering=1)
+    sys.stdout = sys.stderr = log
+    cfg["open_browser"] = False
+    print("%s: запуск сервера без окна" % time.strftime("%Y-%m-%d %H:%M:%S"))
+    app = init_app(data_dir)
+    srv = None
+    for attempt in range(30):        # порт может быть занят ещё не закрытым окном — ждём и пробуем снова
+        try:
+            srv = start_server(app, cfg)
+            break
+        except OSError as e:
+            print("порт %s занят (%s), повтор %d" % (cfg["port"], e, attempt + 1))
+            time.sleep(2)
+    if srv is None:
+        return 1
+    threading.Thread(target=backup_loop, args=(app, int(cfg.get("backup_keep", 30))), daemon=True).start()
+    print("%s: сервер запущен, порт %s" % (time.strftime("%Y-%m-%d %H:%M:%S"), cfg["port"]))
+    try:
+        while True:
+            time.sleep(3600)
+    except KeyboardInterrupt:
+        srv.stop()
+    return 0
 
 
 def run_as_service(data_dir, cfg):
@@ -347,6 +389,7 @@ def main(argv=None):
     ap.add_argument("--service", action="store_true", help="запуск диспетчером служб Windows")
     ap.add_argument("--service-install", action="store_true")
     ap.add_argument("--service-remove", action="store_true")
+    ap.add_argument("--headless", action="store_true", help="сервер без окна (автозапуск через планировщик)")
     ap.add_argument("--service-start", action="store_true")
     ap.add_argument("--service-stop", action="store_true")
     args = ap.parse_args(argv)
@@ -357,6 +400,7 @@ def main(argv=None):
     cfg = load_config(data_dir)
     if args.port:
         cfg["port"] = args.port
+    winservice.set_port(cfg["port"])
     if args.local:
         cfg["host"] = "127.0.0.1"
     if args.nobrowser:
@@ -366,6 +410,8 @@ def main(argv=None):
     if args.service:
         cfg["open_browser"] = False
         return run_as_service(data_dir, cfg)
+    if args.headless:
+        return run_headless(data_dir, cfg)
     save_config(data_dir, cfg)
 
     if winservice.status() in ("running", "pending"):

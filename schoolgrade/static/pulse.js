@@ -66,7 +66,7 @@ window.SG_PULSE = function (A) {
     function tile(s, selected, onTap) {
       var out = s.state === "out";
       var t = h("button", { type: "button", class: "pl-tile" + (selected ? " sel" : "") + (out ? " out" : ""), onclick: onTap },
-        out ? h("span", { class: "door" }, "🚪") : null, s.short,
+        out ? h("span", { class: "door" }, SG.ico("door-open")) : null, s.short,
         (s.pos || s.neg) ? h("span", { class: "cnt" }, s.pos ? h("span", { class: "p" }, "+" + s.pos) : "", " ", s.neg ? h("span", { class: "n" }, "−" + s.neg) : "") : null);
       return t;
     }
@@ -85,7 +85,7 @@ window.SG_PULSE = function (A) {
       });
       wrap.appendChild(h("button", { class: "pl-btn", onclick: safe(otherLesson) }, "Другой урок"));
       wrap.appendChild(h("button", { class: "pl-btn", style: { marginLeft: "8px" }, onclick: safe(offLesson) }, "Вне урока"));
-      wrap.appendChild(h("button", { class: "pl-btn", style: { marginLeft: "8px" }, onclick: safe(typeSettings) }, "⚙ Типы событий"));
+      wrap.appendChild(h("button", { class: "pl-btn", style: { marginLeft: "8px" }, onclick: safe(typeSettings) }, SG.ico("gear"), " Типы событий"));
       return wrap;
     }
 
@@ -163,7 +163,7 @@ window.SG_PULSE = function (A) {
         h("button", { class: "pl-btn", onclick: safe(today) }, "← Назад")));
       w.appendChild(h("div", { class: "pl-head" },
         h("button", { class: "pl-btn" + (st.mass ? " pri" : ""), onclick: function () { st.mass = !st.mass; st.sel = null; draw(); } }, "Весь класс"),
-        h("button", { class: "pl-btn", onclick: safe(undo), "aria-label": "Отменить последнее действие" }, "↶"),
+        h("button", { class: "pl-btn", onclick: safe(undo), "aria-label": "Отменить последнее действие" }, SG.ico("rotate-left")),
         h("button", { class: "pl-btn", onclick: safe(endLesson) }, "Завершить урок")));
       w.appendChild(drawGrid(d.students, lessonTypes(), function (t, ids) { return send(t.code, ids); }));
       var lastEv = d.events.slice(-4).reverse();

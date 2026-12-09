@@ -73,6 +73,7 @@ DEFAULT_RULES = {
     "min_marks_quarter": 3,          # минимум текущих отметок для четвертной
     "min_marks_quarter_1h": 1,       # ... если предмет 1 час в неделю
     "kz_min_point": 6,               # «качество знаний»: доля отметок не ниже этого балла
+    "show_left_students": False,    # 1.6.1: показывать выбывших учащихся в журналах серыми неактивными строками
     "unexcused_na_as_zero": True,    # н/а без уважительной причины = 0 при расчёте годовой
     "period_scheme": "quarters",     # quarters | halves
 }

@@ -209,6 +209,44 @@ class PulseTest(unittest.TestCase):
         # администратор и учительская видят все уроки дня
         self.assertEqual(len(self.cl["uchit"].call("GET", "/api/pulse/lessons/today")["lessons"]), 2)
 
+
+    # ------------------------------------------------------------ без дубликатов уроков в журнале
+    def test_12_no_duplicate_lessons(self):
+        db = self.app.db
+        db.ex("DELETE FROM lessons WHERE assignment_id=? AND date=?", (self.a_math, DAY))
+        # учитель сам добавил урок в журнале (там num — порядковый номер записи, а не номер по расписанию)
+        jl = self.cl["sidorova"].call("POST", "/api/journal/%d/lessons" % self.a_math, {"date": DAY, "topic": "Дроби"})["id"]
+        r = self.cl["sidorova"].call("POST", "/api/pulse/lessons/open", {"assignment_id": self.a_math, "num": 1})
+        self.assertEqual((r["lesson_id"], r["created"]), (jl, False))
+        # то же через экран «Сегодня» и «Другой урок» (номер не передаётся)
+        self.assertEqual(self.cl["sidorova"].call("GET", "/api/pulse/lessons/today")["lessons"][0]["lesson_id"], jl)
+        self.assertEqual(self.cl["sidorova"].call("POST", "/api/pulse/lessons/open", {"assignment_id": self.a_math})["lesson_id"], jl)
+        self.assertEqual(db.val("SELECT COUNT(*) FROM lessons WHERE assignment_id=? AND date=?", (self.a_math, DAY)), 1)
+        # урока в журнале нет: «Активность» создаёт запись один раз, с темой/ДЗ как у кнопки «Добавить урок»
+        db.ex("DELETE FROM lessons WHERE assignment_id=? AND date=?", (self.a_inf, DAY))
+        a = self.cl["kozlov"].call("POST", "/api/pulse/lessons/open", {"assignment_id": self.a_inf, "num": 2})
+        b = self.cl["kozlov"].call("POST", "/api/pulse/lessons/open", {"assignment_id": self.a_inf, "num": 2})
+        self.assertEqual((a["created"], b["created"], a["lesson_id"] == b["lesson_id"]), (True, False, True))
+        self.assertEqual(db.val("SELECT COUNT(*) FROM lessons WHERE assignment_id=? AND date=?", (self.a_inf, DAY)), 1)
+        # время начала/конца урока берётся по расписанию (2-й урок), а не по порядковому номеру записи в журнале (1)
+        l = pulse._lesson(a["lesson_id"])
+        self.assertEqual(pulse.lesson_bell_no(l), 2)
+        s, e = pulse._lesson_bounds(l)
+        self.assertEqual((s.strftime("%H:%M"), e.strftime("%H:%M")), ("09:25", "10:10"))
+
+    def test_13_repair_old_duplicates(self):
+        db = self.app.db
+        db.ex("DELETE FROM lessons WHERE assignment_id=? AND date=?", (self.a_math, DAY))
+        main = db.ex("INSERT INTO lessons(assignment_id,date,num,topic,homework,work_type) VALUES(?,?,?,?,?,?)", (self.a_math, DAY, 1, "Тема", "", ""))
+        dup = db.ex("INSERT INTO lessons(assignment_id,date,num,topic,homework,work_type) VALUES(?,?,?,?,?,?)", (self.a_math, DAY, 3, "", "", ""))
+        tid = db.val("SELECT id FROM pulse_types WHERE code='+ответил'")
+        db.ex("INSERT INTO pulse_events(student_id,class_id,type_id,lesson_id,assignment_id,date,event_time,created_by) VALUES(?,?,?,?,?,?,?,1)",
+              (self.studs[0], self.cid, tid, dup, self.a_math, DAY, DAY + " 09:00:00"))
+        db.set_setting("pulse_dedup_done", False)
+        self.assertEqual(pulse.repair_duplicates(), 1)
+        self.assertEqual([r["id"] for r in db.q("SELECT id FROM lessons WHERE assignment_id=? AND date=?", (self.a_math, DAY))], [main])
+        self.assertEqual(db.val("SELECT lesson_id FROM pulse_events"), main)
+
     # ------------------------------------------------------------ события и время
     def test_20_server_time_and_undo_and_delete_rule(self):
         lid = self.open_lesson()
@@ -411,7 +449,7 @@ class PulseTest(unittest.TestCase):
         d.ex("INSERT INTO classes(grade,letter,year_id) SELECT 5,'А',NULL WHERE 0")
         d.close()
         d = DB.Database(path)
-        self.assertEqual(d.val("SELECT value FROM meta WHERE key='schema'"), "7")
+        self.assertEqual(d.val("SELECT value FROM meta WHERE key='schema'"), "8")
         for t in ("pulse_types", "pulse_events", "pulse_events_archive", "pulse_lesson_end"):
             self.assertIsNotNone(d.val("SELECT 1 FROM sqlite_master WHERE name=?", (t,)), t)
         d.close()
@@ -625,11 +663,11 @@ class PulseUITest(unittest.TestCase):
             page.locator(".pl-panel .pl-btn", has_text="Активный устный ответ").click()
             page.wait_for_timeout(400)
             self.assertEqual(self.app.db.val("SELECT COUNT(*) FROM pulse_events"), 1)
-            # вышел → плитка полупрозрачна с 🚪, панель — одна кнопка «Вернулся»
+            # вышел → плитка полупрозрачна с значком двери, панель — одна кнопка «Вернулся»
             page.locator(".pl-tile").nth(0).click() if page.locator(".pl-panel").count() == 0 else None
             page.locator(".pl-panel .pl-btn", has_text="Вышел из класса").click()
             page.wait_for_selector(".pl-tile.out")
-            self.assertIn("🚪", page.locator(".pl-tile.out").inner_text())
+            self.assertGreater(page.locator(".pl-tile.out .door svg").count(), 0)
             page.wait_for_selector(".pl-panel .pl-btn.big")      # выбранный ушедший: вместо панели одна кнопка «Вернулся»
             self.assertEqual(page.locator(".pl-panel .pl-btn").count(), 1)
             # завершить урок → окно подтверждения

@@ -55,13 +55,52 @@ def class_students(db, class_id, include_left=False):
     return [crypto.dec_row("students", r) for r in db.q(sql, (class_id,))]
 
 
-def assignment_students(db, a):
+def _year_of_assignment(db, a):
+    return db.val("SELECT year_id FROM classes WHERE id=?", (a["class_id"],))
+
+
+def assignment_students(db, a, include_left=False):
+    """Учащиеся нагрузки в порядке журнала.
+    - Обычный предмет: весь класс или (если задан состав) подгруппа.
+    - Кружок/факультатив (1.6.1): состав задаётся списком и может включать учащихся из РАЗНЫХ классов этого учебного года.
+    - Порядок: ручной (таблица journal_order), новые учащиеся — в конец по алфавиту; без ручного порядка — по алфавиту.
+    - include_left: добавить выбывших (у них left=True, date_out) — для показа серым в журнале.
+    Каждому учащемуся добавляются class_id/class_label (класс, в котором он учится в этом году) и left."""
     sub = db.q("SELECT student_id FROM assignment_students WHERE assignment_id=?", (a["id"],))
-    studs = class_students(db, a["class_id"])
+    yid = _year_of_assignment(db, a)
     if sub:
-        ids = set(r["student_id"] for r in sub)
-        studs = [s for s in studs if s["id"] in ids]
-    return studs
+        ids = [r["student_id"] for r in sub]
+        rows = db.q("SELECT s.*, cs.date_in, cs.date_out, cs.year_result, cs.class_id AS _cid, c.grade AS _g, c.letter AS _l "
+                    "FROM students s JOIN class_students cs ON cs.student_id=s.id JOIN classes c ON c.id=cs.class_id "
+                    "WHERE c.year_id=? AND s.id IN (%s) ORDER BY (cs.class_id=?) DESC" % ",".join("?" * len(ids)),
+                    [yid] + ids + [a["class_id"]])
+        seen, studs = set(), []
+        for r in rows:                      # учащийся мог числиться в двух классах года — берём «домашний» класс нагрузки, иначе первый
+            if r["id"] in seen:
+                continue
+            seen.add(r["id"])
+            r = crypto.dec_row("students", r)
+            r["class_id"], r["class_label"] = r.pop("_cid"), class_name({"grade": r.pop("_g"), "letter": r.pop("_l")})
+            studs.append(r)
+        studs.sort(key=lambda s: ((s.get("last_name") or "").lower(), (s.get("first_name") or "").lower()))
+    else:
+        studs = class_students(db, a["class_id"], include_left=True)
+        cl = class_name(get_class(db, a["class_id"]) or {"grade": 0, "letter": ""})
+        for s in studs:
+            s["class_id"], s["class_label"] = a["class_id"], cl
+    for s in studs:
+        s["left"] = bool(s.get("date_out"))
+    if not include_left:
+        studs = [s for s in studs if not s["left"]]
+    return apply_order(db, a["id"], studs)
+
+
+def apply_order(db, aid, studs):
+    pos = dict((r["student_id"], r["pos"]) for r in db.q("SELECT student_id, pos FROM journal_order WHERE assignment_id=?", (aid,)))
+    if not pos:
+        return studs
+    big = max(pos.values()) + 1
+    return sorted(studs, key=lambda s: (pos.get(s["id"], big), (s.get("last_name") or "").lower(), (s.get("first_name") or "").lower()))
 
 
 def class_assignments(db, class_id, graded_only=False):
@@ -865,3 +904,139 @@ def ktp_progress(db, year_id, assignments, today=None):
         "rows": rows,
         "footer": ["«По плану на дату» считается по датам в КТП; если даты не указаны, столбец пуст. Предметов без КТП: %d." % no_ktp],
     }
+
+
+# ------------------------------------------------------------- конструктор отчётов (1.6.1)
+BUILDER_TYPES = [
+    ("avg_class", "Средний балл: классы × предметы"),
+    ("avg_student", "Средний балл: учащиеся × предметы"),
+    ("quality", "Успеваемость, качество знаний и СОУ по предметам"),
+    ("distribution", "Распределение отметок (1–10) по предметам"),
+    ("teacher", "Учебная деятельность по учителям"),
+]
+
+
+def builder_report(db, year_id, rtype, class_ids, subject_ids, date_from, date_to, title_period=""):
+    """Отчёт по текущим отметкам журнала за период для выбранных классов и предметов.
+    Учитываются только отметки в баллах (1–10); пропуски, зачёты и т.п. в средний балл не входят."""
+    rl = rules(db)
+    class_ids = [int(x) for x in class_ids]
+    classes = {c["id"]: c for c in db.q("SELECT * FROM classes WHERE year_id=? ORDER BY grade, letter", (year_id,)) if c["id"] in class_ids}
+    cids = sorted(classes, key=lambda i: (classes[i]["grade"], classes[i]["letter"] or ""))
+    sub_rows = db.q("SELECT * FROM subjects WHERE category='subject' OR category IS NULL OR category='' ORDER BY sort, name")
+    if subject_ids:
+        want = set(int(x) for x in subject_ids)
+        sub_rows = [s for s in sub_rows if s["id"] in want]
+    subs = {s["id"]: s for s in sub_rows}
+    base = {"name": "Отчёт_" + rtype, "subtitle": "{}\n{} — {}{}".format(
+        school_name(db), "период", "", "")}
+    per = "{} – {}".format(date_from or "…", date_to or "…") if (date_from or date_to) else "весь учебный год"
+    if title_period:
+        per = title_period + " (" + per + ")"
+    base["subtitle"] = "{}\n{}".format(school_name(db), per)
+    if not cids or not subs:
+        base.update({"title": dict(BUILDER_TYPES).get(rtype, "Отчёт"), "headers": ["Нет данных"], "rows": [],
+                     "footer": ["Выберите хотя бы один класс и один предмет."]})
+        return base
+    sql = ("SELECT m.value, m.student_id, a.class_id, a.subject_id, a.teacher_id, a.id AS aid FROM marks m "
+           "JOIN lessons l ON l.id=m.lesson_id JOIN assignments a ON a.id=l.assignment_id "
+           "WHERE a.class_id IN (%s) AND a.subject_id IN (%s)" % (",".join("?" * len(cids)), ",".join("?" * len(subs))))
+    args = list(cids) + list(subs)
+    if date_from:
+        sql += " AND l.date>=?"
+        args.append(date_from)
+    if date_to:
+        sql += " AND l.date<=?"
+        args.append(date_to)
+    data = db.q(sql, args)
+    marks = [r for r in data if G.is_point(r["value"])]
+
+    def avg(vals):
+        pts = [int(v) for v in vals]
+        return round(sum(pts) / float(len(pts)), 2) if pts else None
+
+    scols = sorted(subs, key=lambda i: (subs[i]["sort"] if subs[i].get("sort") is not None else 0, subs[i]["name"]))
+    scols = [i for i in scols if any(r["subject_id"] == i for r in marks)] or scols
+    if rtype == "avg_class":
+        headers = ["Класс"] + [subs[i]["short"] or subs[i]["name"] for i in scols] + ["Средний балл по классу"]
+        rows, colv = [], {i: [] for i in scols}
+        for c in cids:
+            line, allv = [class_name(classes[c])], []
+            for i in scols:
+                v = [r["value"] for r in marks if r["class_id"] == c and r["subject_id"] == i]
+                line.append(fmt(avg(v), 2) if v else "")
+                allv += v
+                colv[i] += v
+            line.append(fmt(avg(allv), 2) if allv else "")
+            rows.append(line)
+        tot = ["По выбранным классам"] + [fmt(avg(colv[i]), 2) if colv[i] else "" for i in scols]
+        every = [v for i in scols for v in colv[i]]
+        tot.append(fmt(avg(every), 2) if every else "")
+        rows.append(tot)
+        base.update({"title": "Средний балл по классам и предметам", "headers": headers, "rows": rows,
+                     "widths": [18] + [10] * len(scols) + [14],
+                     "footer": ["Средний балл — среднее арифметическое текущих отметок в баллах за период; ячейка пуста, если отметок нет."]})
+    elif rtype == "avg_student":
+        headers = ["№", "Учащийся", "Класс"] + [subs[i]["short"] or subs[i]["name"] for i in scols] + ["Средний балл"]
+        rows, n = [], 0
+        for c in cids:
+            for s in class_students(db, c):
+                n += 1
+                line, allv = [n, fio(s), class_name(classes[c])], []
+                for i in scols:
+                    v = [r["value"] for r in marks if r["student_id"] == s["id"] and r["subject_id"] == i]
+                    line.append(fmt(avg(v), 2) if v else "")
+                    allv += v
+                line.append(fmt(avg(allv), 2) if allv else "")
+                rows.append(line)
+        base.update({"title": "Средний балл учащихся по предметам", "headers": headers, "rows": rows,
+                     "widths": [5, 30, 10] + [9] * len(scols) + [12],
+                     "footer": ["Учитываются текущие отметки в баллах за выбранный период."]})
+    elif rtype == "quality":
+        headers = ["Класс", "Предмет", "Отметок", "Средний балл", "Качество знаний, %", "СОУ, %", "Уровень"]
+        rows = []
+        for c in cids:
+            for i in scols:
+                v = [r["value"] for r in marks if r["class_id"] == c and r["subject_id"] == i]
+                if not v:
+                    continue
+                st = G.stats(v, rl)
+                lv = G.level_name(G.level_of(int(round(st["avg"])))) if st["avg"] else ""
+                rows.append([class_name(classes[c]), subs[i]["name"], st["count"], fmt(st["avg"], 2), fmt(st["kz"], 1), fmt(st["sou"], 1), lv])
+        base.update({"title": "Успеваемость, качество знаний и СОУ", "headers": headers, "rows": rows, "widths": [12, 26, 10, 12, 14, 10, 18],
+                     "footer": ["Качество знаний — доля отметок {}–10 баллов; СОУ — степень обученности учащихся (по весам отметок).".format(rl["kz_min_point"])]})
+    elif rtype == "distribution":
+        headers = ["Класс", "Предмет"] + [str(p) for p in range(1, 11)] + ["Всего"]
+        rows = []
+        for c in cids:
+            for i in scols:
+                v = [int(r["value"]) for r in marks if r["class_id"] == c and r["subject_id"] == i]
+                if not v:
+                    continue
+                rows.append([class_name(classes[c]), subs[i]["name"]] + [v.count(p) or "" for p in range(1, 11)] + [len(v)])
+        base.update({"title": "Распределение отметок по предметам", "headers": headers, "rows": rows,
+                     "widths": [12, 26] + [6] * 10 + [8], "footer": ["Количество отметок каждого балла за выбранный период."]})
+    else:   # teacher
+        names = {t["id"]: staff_short(t) for t in db.q("SELECT * FROM staff")}
+        headers = ["Учитель", "Предмет", "Класс", "Уроков проведено", "Отметок", "Средний балл", "Качество знаний, %"]
+        agg = {}
+        for a in db.q("SELECT a.* FROM assignments a WHERE a.class_id IN (%s) AND a.subject_id IN (%s)" % (",".join("?" * len(cids)), ",".join("?" * len(subs))), list(cids) + list(subs)):
+            q = "SELECT COUNT(*) FROM lessons WHERE assignment_id=?"
+            qa = [a["id"]]
+            if date_from:
+                q += " AND date>=?"
+                qa.append(date_from)
+            if date_to:
+                q += " AND date<=?"
+                qa.append(date_to)
+            agg[a["id"]] = (a, db.val(q, qa))
+        rows = []
+        for aid, (a, nl) in sorted(agg.items(), key=lambda kv: (names.get(kv[1][0]["teacher_id"], "яя"), kv[1][0]["subject_id"], kv[1][0]["class_id"])):
+            v = [r["value"] for r in marks if r["aid"] == aid]
+            st = G.stats(v, rl) if v else None
+            sg = subs[a["subject_id"]]["name"] + (" (" + a["group_name"] + ")" if a.get("group_name") else "")
+            rows.append([names.get(a["teacher_id"], "— не назначен —"), sg, class_name(classes[a["class_id"]]), nl, len(v),
+                         fmt(st["avg"], 2) if st else "", fmt(st["kz"], 1) if st else ""])
+        base.update({"title": "Учебная деятельность по учителям", "headers": headers, "rows": rows, "widths": [24, 26, 10, 12, 10, 12, 14],
+                     "footer": ["Количество уроков — по журналу за период; средний балл и качество знаний — по текущим отметкам в баллах."]})
+    return base

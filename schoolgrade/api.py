@@ -460,6 +460,8 @@ def api_rules_put(req):
             r[k] = v
     if "unexcused_na_as_zero" in d:
         r["unexcused_na_as_zero"] = bool(d["unexcused_na_as_zero"])
+    if "show_left_students" in d:
+        r["show_left_students"] = bool(d["show_left_students"])
     db().set_setting("rules", r)
     db().audit(req.user, req.ip, "rules_updated", r)
     return r
@@ -1107,6 +1109,11 @@ def api_assignments(req):
         ids = [x["student_id"] for x in db().q("SELECT student_id FROM assignment_students WHERE assignment_id=?", (r["id"],))]
         r["n_sub"] = len(ids)
         r["student_ids"] = ids          # 1.5.1: состав подгруппы (для отметки галочек при повторном редактировании)
+        if ids and r.get("category") in G.ATTEND_CATEGORIES:   # 1.6.1: кружок из учащихся разных классов
+            labels = sorted(set(x.get("class_label", "") for x in R.assignment_students(db(), r)), key=lambda t: (len(t), t))
+            if len(labels) > 1:
+                r["class_name"] = "сборная: " + ", ".join(labels[:4]) + ("…" if len(labels) > 4 else "")
+                r["multi_class"] = True
     return rows
 
 
@@ -1252,7 +1259,8 @@ def api_journal(req, aid):
         for l in lessons:
             si = subs_info.get(l.get("sub_id"))
             l["sub_teacher"] = R.staff_short(si) if si else ""
-    studs = R.assignment_students(db(), a)
+    rl = R.rules(db())
+    studs = R.assignment_students(db(), a, include_left=bool(rl.get("show_left_students")))
     lids = [l["id"] for l in lessons]
     marks = {}
     if lids:
@@ -1269,7 +1277,6 @@ def api_journal(req, aid):
     finals = {}
     for f in db().q("SELECT student_id, kind, value, excused FROM final_marks WHERE assignment_id=?", (aid,)):
         finals["%d_%s" % (f["student_id"], f["kind"])] = {"value": f["value"], "excused": f["excused"]}
-    rl = R.rules(db())
     sugg = {}
     for s in studs:
         vals = [marks.get("%d_%d" % (l["id"], s["id"])) for l in lessons]
@@ -1277,11 +1284,86 @@ def api_journal(req, aid):
         sugg[s["id"]] = G.suggest_period_mark(vals, a["hours"], rl)
     can_edit = auth.can_edit_assignment(db(), req.user, aid)
     periods = db().q("SELECT * FROM periods WHERE year_id=? ORDER BY id", (a["year_id"],))
+    labels = sorted(set(s.get("class_label") for s in studs if s.get("class_label")))
+    if a.get("is_attend") and len(labels) > 1:
+        a["class_name"] = "сборная: " + ", ".join(labels[:4]) + ("…" if len(labels) > 4 else "")
     return {"assignment": a, "period": p, "periods": periods, "lessons": lessons, "month": month,
             "sub_dates": sorted(subs) if not can_edit else [], "reasons": REASONS,
-            "students": [{"id": s["id"], "name": R.fio(s), "pe_group": s.get("pe_group", "")} for s in studs],
+            "students": [{"id": s["id"], "name": R.fio(s), "pe_group": s.get("pe_group", ""), "left": s.get("left", False),
+                          "date_out": s.get("date_out") or "", "class": s.get("class_label", "")} for s in studs],
+            "multi_class": len(set(s.get("class_label") for s in studs)) > 1,
+            "custom_order": bool(db().val("SELECT 1 FROM journal_order WHERE assignment_id=? LIMIT 1", (aid,))),
+            "can_order": can_edit and not bool(p and p["locked"] and not auth.can_admin(req.user)) or auth.can_admin(req.user),
             "marks": marks, "finals": finals, "suggest": sugg, "can_edit": can_edit,
             "locked": bool(p and p["locked"]) and not auth.can_admin(req.user)}
+
+
+@router.route("PUT", "/api/assignments/:aid/order")
+def api_order_put(req, aid):
+    """Ручной порядок учащихся в журнале этой нагрузки (кружка): {student_ids: [...]} — полный список в нужном порядке."""
+    aid = int(aid)
+    a = get_assignment(aid)
+    need(auth.can_edit_assignment(db(), req.user, aid) or auth.can_admin(req.user), "Нет прав на изменение порядка")
+    ids = [int(x) for x in (req.json().get("student_ids") or [])]
+    allowed = set(s["id"] for s in R.assignment_students(db(), a, include_left=True))
+    need(ids and set(ids) <= allowed, "В списке есть учащиеся не из этого журнала", 400)
+    rest = [s["id"] for s in R.assignment_students(db(), a, include_left=True) if s["id"] not in set(ids)]
+    with db().tx():
+        db().ex("DELETE FROM journal_order WHERE assignment_id=?", (aid,))
+        for i, sid in enumerate(ids + rest):
+            db().ex("INSERT INTO journal_order(assignment_id,student_id,pos) VALUES(?,?,?)", (aid, sid, i))
+    db().audit(req.user, req.ip, "journal_order", {"assignment": aid})
+    return {"ok": True}
+
+
+@router.route("DELETE", "/api/assignments/:aid/order")
+def api_order_reset(req, aid):
+    """«По алфавиту»: сбросить ручной порядок — автоматическая сортировка по ФИО."""
+    aid = int(aid)
+    get_assignment(aid)
+    need(auth.can_edit_assignment(db(), req.user, aid) or auth.can_admin(req.user), "Нет прав на изменение порядка")
+    db().ex("DELETE FROM journal_order WHERE assignment_id=?", (aid,))
+    return {"ok": True}
+
+
+# ---- кружки и факультативы с учащимися из разных классов (1.6.1)
+@router.route("GET", "/api/clubs/roster")
+def api_clubs_roster(req):
+    """Все классы года со списками учащихся — для выбора состава кружка/факультатива."""
+    need_manage(req)
+    y = year_arg(req)
+    out = []
+    for c in db().q("SELECT * FROM classes WHERE year_id=? ORDER BY grade, letter", (y,)):
+        out.append({"id": c["id"], "name": R.class_name(c),
+                    "students": [{"id": s["id"], "name": R.fio(s)} for s in R.class_students(db(), c["id"])]})
+    return {"classes": out}
+
+
+@router.route("POST", "/api/clubs")
+def api_club_create(req):
+    """Новый кружок/факультатив: предмет категории ФЗ или ОпИ, руководитель и состав из учащихся любых классов года."""
+    need_manage(req)
+    d = req.json()
+    sb = db().one("SELECT * FROM subjects WHERE id=?", (int(d.get("subject_id") or 0),))
+    need(sb and sb["category"] in G.ATTEND_CATEGORIES, "Выберите предмет категории «ФЗ» или «ОпИ»", 400)
+    ids = [int(x) for x in (d.get("student_ids") or [])]
+    need(ids, "Выберите учащихся", 400)
+    y = year_arg(req)
+    rows = db().q("SELECT cs.student_id, cs.class_id FROM class_students cs JOIN classes c ON c.id=cs.class_id WHERE c.year_id=? "
+                  "AND cs.student_id IN (%s) ORDER BY cs.class_id" % ",".join("?" * len(ids)), [y] + ids)
+    found = {}
+    for r in rows:
+        found.setdefault(r["student_id"], r["class_id"])
+    need(set(found) == set(ids), "Некоторые учащиеся не числятся в классах этого учебного года", 400)
+    home = int(d["class_id"]) if d.get("class_id") else found[ids[0]]
+    need(db().val("SELECT 1 FROM classes WHERE id=? AND year_id=?", (home, y)), "Класс не найден", 404)
+    aid = insert("assignments", {"class_id": home, "subject_id": sb["id"], "teacher_id": d.get("teacher_id") or None,
+                                 "group_name": (d.get("group_name") or "").strip(), "hours": d.get("hours") or 1, "eval_type": "attend"})
+    with db().tx():
+        for sid in ids:
+            db().ex("INSERT OR IGNORE INTO assignment_students(assignment_id,student_id) VALUES(?,?)", (aid, sid))
+    db().audit(req.user, req.ip, "club_created", {"id": aid, "students": len(ids)})
+    return {"id": aid}
 
 
 @router.route("POST", "/api/journal/:aid/lessons")
@@ -1342,6 +1424,13 @@ def api_lesson_del(req, lid):
     return {"ok": True}
 
 
+def _student_left(student_id, a):
+    """Выбыл ли учащийся (дата выбытия в классе этого учебного года)."""
+    r = db().val("SELECT cs.date_out FROM class_students cs JOIN classes c ON c.id=cs.class_id WHERE cs.student_id=? AND c.year_id=? "
+                 "ORDER BY (cs.class_id=?) DESC LIMIT 1", (student_id, a["year_id"], a["class_id"]))
+    return bool(r)
+
+
 @router.route("POST", "/api/marks")
 def api_marks(req):
     """Сохранить текущие отметки: {items:[{lesson_id, student_id, value}]}"""
@@ -1360,6 +1449,8 @@ def api_marks(req):
                 need(not locked_date(a["class_id"], l["date"]) or auth.can_admin(req.user), "Период закрыт для редактирования", 400)
                 cache[lid] = a
             a = cache[lid]
+            need(not _student_left(int(it["student_id"]), a) or auth.can_admin(req.user),
+                 "Учащийся выбыл из школы: отметки ему не выставляются", 400)
             raw, reason = split_absent(it.get("value"))
             if a.get("is_attend"):
                 v = G.normalize(raw, "attend")
@@ -1650,6 +1741,29 @@ def rep_school_subjects(req):
 def rep_levels_parallel(req):
     need(auth.can_view_all(req.user))
     return table_response(req, R.levels_by_parallel(db(), year_arg(req), _kind(req)))
+
+
+@router.route("GET", "/api/reports/builder")
+def rep_builder(req):
+    """1.6.1: конструктор отчётов — тип, период, классы/параллели, предметы."""
+    y = year_arg(req)
+    rtype = req.arg("type") or "avg_class"
+    need(rtype in dict(R.BUILDER_TYPES), "Неизвестный тип отчёта", 400)
+    classes = db().q("SELECT id, grade FROM classes WHERE year_id=?", (y,))
+    cids = [int(x) for x in (req.arg("classes") or "").split(",") if x.strip().isdigit()]
+    grades = [int(x) for x in (req.arg("grades") or "").split(",") if x.strip().isdigit()]
+    if grades:
+        cids += [c["id"] for c in classes if c["grade"] in grades]
+    cids = sorted(set(cids))
+    cids = [c for c in cids if auth.can_view_class(db(), req.user, c)]
+    need(cids or not (req.arg("classes") or req.arg("grades")), "Нет доступа к выбранным классам", 403)
+    sids = [int(x) for x in (req.arg("subjects") or "").split(",") if x.strip().isdigit()]
+    kind, df, dt, tp = req.arg("kind") or "", req.arg("date_from") or "", req.arg("date_to") or "", ""
+    if kind and kind != "custom":
+        p = db().one("SELECT * FROM periods WHERE year_id=? AND kind=?", (y, kind))
+        if p:
+            df, dt, tp = p["start_date"] or "", p["end_date"] or "", G.kind_name(kind)
+    return table_response(req, R.builder_report(db(), y, rtype, cids, sids, df, dt, tp))
 
 
 @router.route("GET", "/api/reports/clubs")

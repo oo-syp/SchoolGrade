@@ -6,7 +6,13 @@
   SchoolGrade.exe --service-remove     — остановить и удалить службу
   SchoolGrade.exe --service-start / --service-stop
 
-Из окна программы эти команды выполняются через запрос повышения прав (UAC)."""
+Из окна программы эти команды выполняются через запрос повышения прав (UAC).
+
+ВАЖНО (1.6.1): exe, собранный PyInstaller в режиме «один файл», не может быть настоящей службой — процесс, который запускает
+диспетчер служб, это загрузчик, а Python работает в дочернем процессе и не может подключиться к диспетчеру (служба
+«установлена, но остановлена»). Поэтому для «одного файла» автозапуск делается заданием планировщика (запуск при старте
+системы от имени SYSTEM, без входа пользователя) — для пользователя результат тот же. Для сборки «папкой» и запуска из
+исходников остаётся настоящая служба; если она не стартовала, автоматически включается задание планировщика."""
 import ctypes
 import os
 import subprocess
@@ -16,6 +22,7 @@ import time
 
 SERVICE_NAME = "SchoolGrade"
 DISPLAY_NAME = "SchoolGrade — сервер электронного журнала"
+TASK_NAME = "SchoolGrade"
 DESCRIPTION = "Сервер SchoolGrade (учёт успеваемости, расписание, экраны-киоски). Запускается до входа пользователя в систему."
 
 IS_WIN = sys.platform.startswith("win")
@@ -32,8 +39,25 @@ def _sc(*args):
         return 1, str(e)
 
 
-def status():
-    """'none' — не установлена, 'running', 'stopped', 'pending'."""
+PORT = {"n": 8080}
+
+
+def set_port(n):
+    PORT["n"] = int(n)
+
+
+def _port_open(port=None, timeout=0.6):
+    import socket
+    try:
+        c = socket.create_connection(("127.0.0.1", int(port or PORT["n"])), timeout)
+        c.close()
+        return True
+    except OSError:
+        return False
+
+
+def service_status():
+    """Состояние настоящей службы: 'none', 'running', 'stopped', 'pending'."""
     if not IS_WIN:
         return "none"
     code, out = _sc("query", SERVICE_NAME)
@@ -46,6 +70,51 @@ def status():
     if "PENDING" in out:
         return "pending"
     return "none" if code else "stopped"
+
+
+def _schtasks(*args):
+    if not IS_WIN:
+        return 1, ""
+    try:
+        r = subprocess.run(["schtasks.exe"] + list(args), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, creationflags=CREATE_NO_WINDOW)
+        return r.returncode, r.stdout.decode("cp866", "replace")
+    except OSError as e:
+        return 1, str(e)
+
+
+def task_exists():
+    return _schtasks("/Query", "/TN", TASK_NAME)[0] == 0
+
+
+def status():
+    """'none' — автозапуск не настроен, 'running', 'stopped', 'pending'. Учитывает и службу, и задание планировщика."""
+    s = service_status()
+    if s != "none":
+        return s
+    if IS_WIN and task_exists():
+        return "running" if _port_open() else "stopped"
+    return "none"
+
+
+def kind():
+    """Чем настроен автозапуск: 'service', 'task' или ''."""
+    if service_status() != "none":
+        return "service"
+    if IS_WIN and task_exists():
+        return "task"
+    return ""
+
+
+def is_onefile():
+    """Собран ли exe в режиме «один файл» (тогда настоящая служба невозможна — см. docstring)."""
+    if not getattr(sys, "frozen", False):
+        return False
+    mp = getattr(sys, "_MEIPASS", "")
+    if not mp:
+        return False
+    exe_dir = os.path.normcase(os.path.abspath(os.path.dirname(sys.executable)))
+    mp = os.path.normcase(os.path.abspath(mp))
+    return not (mp == exe_dir or os.path.dirname(mp) == exe_dir)
 
 
 def is_admin():
@@ -63,15 +132,69 @@ def _command(data_dir, port):
     return '%s --service --data "%s" --port %d' % (base, data_dir, port)
 
 
-def install(data_dir, port):
-    """Выполняется с правами администратора. Возвращает (ok, сообщение)."""
-    if not IS_WIN:
-        return False, "Службы Windows доступны только в Windows"
-    if status() != "none":
-        _sc("stop", SERVICE_NAME)
-        time.sleep(1)
-        _sc("delete", SERVICE_NAME)
-        time.sleep(1)
+def _xml_escape(t):
+    return t.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
+
+
+def task_xml(exe, arguments, workdir):
+    """XML задания планировщика: запуск при старте системы от SYSTEM, без ограничения времени, перезапуск при сбое."""
+    return """<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo><Description>%s</Description></RegistrationInfo>
+  <Triggers><BootTrigger><Enabled>true</Enabled></BootTrigger></Triggers>
+  <Principals><Principal id="Author"><UserId>S-1-5-18</UserId><RunLevel>HighestAvailable</RunLevel></Principal></Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowHardTerminate>true</AllowHardTerminate>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled>
+    <Hidden>false</Hidden>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>7</Priority>
+    <RestartOnFailure><Interval>PT1M</Interval><Count>999</Count></RestartOnFailure>
+  </Settings>
+  <Actions Context="Author"><Exec><Command>%s</Command><Arguments>%s</Arguments><WorkingDirectory>%s</WorkingDirectory></Exec></Actions>
+</Task>""" % (_xml_escape(DESCRIPTION), _xml_escape(exe), _xml_escape(arguments), _xml_escape(workdir))
+
+
+def task_command(data_dir, port):
+    """(exe, аргументы) для автозапуска без окна: сервер работает в фоне и пишет service.log."""
+    if getattr(sys, "frozen", False):
+        exe, pre = sys.executable, ""
+    else:
+        exe, pre = sys.executable, "-m schoolgrade.main "
+    return exe, '%s--headless --data "%s" --port %d' % (pre, data_dir, port)
+
+
+def install_task(data_dir, port):
+    exe, args = task_command(data_dir, port)
+    _schtasks("/End", "/TN", TASK_NAME)
+    _schtasks("/Delete", "/TN", TASK_NAME, "/F")
+    import tempfile
+    fd, path = tempfile.mkstemp(suffix=".xml")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(b"\xff\xfe" + task_xml(exe, args, os.path.dirname(exe)).encode("utf-16-le"))
+        code, out = _schtasks("/Create", "/TN", TASK_NAME, "/XML", path, "/F")
+    finally:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+    if code:
+        return False, "Не удалось создать задание планировщика: " + out.strip()
+    _schtasks("/Run", "/TN", TASK_NAME)
+    for _ in range(40):
+        if _port_open(port):
+            return True, "Автозапуск настроен (задание планировщика «%s»), сервер запущен" % TASK_NAME
+        time.sleep(0.5)
+    return False, "Задание создано, но сервер не ответил на порту %d. Смотрите service.log в папке данных." % port
+
+
+def install_service(data_dir, port):
     code, out = _sc("create", SERVICE_NAME, "binPath=", _command(data_dir, port), "start=", "auto", "DisplayName=", DISPLAY_NAME)
     if code:
         return False, "Не удалось создать службу: " + out.strip()
@@ -80,27 +203,63 @@ def install(data_dir, port):
     code, out = _sc("start", SERVICE_NAME)
     if code and "1056" not in out:
         return False, "Служба создана, но не запустилась: " + out.strip()
-    return True, "Служба установлена и запущена"
+    for _ in range(40):
+        if _port_open(port):
+            return True, "Служба установлена и запущена"
+        if service_status() == "stopped":
+            break
+        time.sleep(0.5)
+    return False, "Служба не перешла в рабочее состояние"
+
+
+def install(data_dir, port):
+    """Выполняется с правами администратора. Возвращает (ok, сообщение)."""
+    if not IS_WIN:
+        return False, "Службы Windows доступны только в Windows"
+    remove()
+    if is_onefile():
+        return install_task(data_dir, port)          # «один файл» не может быть службой
+    ok, msg = install_service(data_dir, port)
+    if ok:
+        return ok, msg
+    _sc("stop", SERVICE_NAME)
+    _sc("delete", SERVICE_NAME)
+    time.sleep(1)
+    ok2, msg2 = install_task(data_dir, port)          # запасной путь
+    if ok2:
+        return True, msg2 + " (служба Windows не запустилась: %s)" % msg
+    return False, "%s; запасной способ: %s" % (msg, msg2)
 
 
 def remove():
-    if status() == "none":
-        return True, "Служба не установлена"
-    _sc("stop", SERVICE_NAME)
-    for _ in range(20):
-        if status() in ("stopped", "none"):
-            break
-        time.sleep(0.5)
-    code, out = _sc("delete", SERVICE_NAME)
-    return (code == 0), ("Служба удалена" if code == 0 else out.strip())
+    msgs = []
+    if service_status() != "none":
+        _sc("stop", SERVICE_NAME)
+        for _ in range(20):
+            if service_status() in ("stopped", "none"):
+                break
+            time.sleep(0.5)
+        code, out = _sc("delete", SERVICE_NAME)
+        msgs.append("Служба удалена" if code == 0 else out.strip())
+    if task_exists():
+        _schtasks("/End", "/TN", TASK_NAME)
+        code, out = _schtasks("/Delete", "/TN", TASK_NAME, "/F")
+        msgs.append("Задание планировщика удалено" if code == 0 else out.strip())
+    return True, "; ".join(msgs) or "Автозапуск не настроен"
 
 
 def start():
+    if kind() == "task":
+        code, out = _schtasks("/Run", "/TN", TASK_NAME)
+        return code == 0, out.strip()
     code, out = _sc("start", SERVICE_NAME)
     return (code == 0 or "1056" in out), out.strip()
 
 
 def stop():
+    if kind() == "task":
+        code, out = _schtasks("/End", "/TN", TASK_NAME)
+        return code == 0, out.strip()
     code, out = _sc("stop", SERVICE_NAME)
     return (code == 0 or "1062" in out), out.strip()
 
@@ -127,7 +286,7 @@ def run_elevated(args):
     sei.lpVerb, sei.lpFile, sei.lpParameters, sei.nShow = "runas", exe, params, 0
     if not ctypes.windll.shell32.ShellExecuteExW(ctypes.byref(sei)):
         return None                 # пользователь отказал в UAC
-    ctypes.windll.kernel32.WaitForSingleObject(sei.hProcess, 60000)
+    ctypes.windll.kernel32.WaitForSingleObject(sei.hProcess, 180000)
     code = wintypes.DWORD()
     ctypes.windll.kernel32.GetExitCodeProcess(sei.hProcess, ctypes.byref(code))
     ctypes.windll.kernel32.CloseHandle(sei.hProcess)

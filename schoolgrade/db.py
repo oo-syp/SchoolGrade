@@ -10,7 +10,7 @@ import sqlite3
 import threading
 import time
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
@@ -260,6 +260,13 @@ CREATE TABLE IF NOT EXISTS pulse_lesson_end (
     lesson_id INTEGER PRIMARY KEY, ended_at TEXT NOT NULL, ended_by INTEGER
 );
 
+-- 1.6.1: ручной порядок учащихся в журнале (для каждой нагрузки/кружка свой); без записей — по алфавиту
+CREATE TABLE IF NOT EXISTS journal_order (
+    assignment_id INTEGER NOT NULL REFERENCES assignments(id) ON DELETE CASCADE,
+    student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+    pos INTEGER NOT NULL,
+    PRIMARY KEY(assignment_id, student_id)
+);
 CREATE TABLE IF NOT EXISTS audit (
     id INTEGER PRIMARY KEY, ts TEXT DEFAULT (datetime('now','localtime')),
     user_id INTEGER, login TEXT, ip TEXT, action TEXT, details TEXT
@@ -398,6 +405,9 @@ class Database(object):
         if cur < 7:
             # 1.6: SchoolPulse — таблицы создаёт SCHEMA (CREATE IF NOT EXISTS); типы событий заполняет pulse.ensure_types()
             self.conn.execute("UPDATE meta SET value='7' WHERE key='schema'")
+        if cur < 8:
+            # 1.6.1: journal_order создаёт SCHEMA (CREATE IF NOT EXISTS)
+            self.conn.execute("UPDATE meta SET value='8' WHERE key='schema'")
 
     # ------------------------------------------------------------ helpers
     def q(self, sql, args=()):

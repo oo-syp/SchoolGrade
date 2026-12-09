@@ -72,7 +72,38 @@ def ensure_types():
         for t in DEFAULT_TYPES:
             d.ex("INSERT INTO pulse_types(%s) VALUES(%s)" % (",".join(TYPE_FIELDS), ",".join("?" * len(TYPE_FIELDS))), t)
         d.set_setting("pulse_types_seeded", True)
+    try:
+        repair_duplicates()
+    except Exception:
+        pass
     d._pulse_ready = True
+
+
+def repair_duplicates():
+    """Склеить пустые записи уроков, созданные модулем до 1.6.1 (дубликат в журнале): события переносятся в основную запись."""
+    d = db()
+    if d.get_setting("pulse_dedup_done", False):
+        return 0
+    n = 0
+    for g in d.q("SELECT assignment_id, date FROM lessons GROUP BY assignment_id, date HAVING COUNT(*)>1"):
+        ls = day_lessons(g["assignment_id"], g["date"])
+        def empty(l):
+            return not (l["topic"] or l["homework"] or l["work_type"] or l["ktp_id"]) and \
+                not d.val("SELECT 1 FROM marks WHERE lesson_id=? LIMIT 1", (l["id"],))
+        pulse_only = [l for l in ls if empty(l) and d.val("SELECT 1 FROM pulse_events WHERE lesson_id=? LIMIT 1", (l["id"],))]
+        keep = [l for l in ls if l not in pulse_only]
+        if not pulse_only or not keep:
+            continue
+        for l in pulse_only:
+            k = keep[0]
+            d.ex("UPDATE pulse_events SET lesson_id=? WHERE lesson_id=?", (k["id"], l["id"]))
+            d.ex("INSERT OR IGNORE INTO pulse_lesson_end(lesson_id,ended_at,ended_by) SELECT ?,ended_at,ended_by FROM pulse_lesson_end WHERE lesson_id=?",
+                 (k["id"], l["id"]))
+            d.ex("DELETE FROM pulse_lesson_end WHERE lesson_id=?", (l["id"],))
+            d.ex("DELETE FROM lessons WHERE id=?", (l["id"],))
+            n += 1
+    d.set_setting("pulse_dedup_done", True)
+    return n
 
 
 def cfg():
@@ -282,7 +313,7 @@ def can_input_lesson(u, lesson):
         return False
     if is_admin_like(u):
         return True
-    return lesson["assignment_id"] in auth.teacher_assignment_ids(db(), u) or _is_sub(u, lesson["assignment_id"], lesson["date"], lesson["num"])
+    return lesson["assignment_id"] in auth.teacher_assignment_ids(db(), u) or _is_sub(u, lesson["assignment_id"], lesson["date"])
 
 
 def can_input_class_extra(u, class_id):
@@ -323,8 +354,72 @@ def _lesson(lid):
     return l
 
 
+# --- соответствие «запись урока в журнале» ↔ «номер урока по расписанию».
+# В журнале lessons.num — порядковый номер записи в этот день (1, 2, …), а не номер урока по расписанию и звонкам,
+# поэтому уроки ищутся по (нагрузка, дата) и по порядку, иначе в журнале появлялись дубликаты.
+def sched_nos(assignment_id, date):
+    from .api import get_assignment
+    try:
+        a = get_assignment(int(assignment_id))
+    except Exception:
+        return []
+    from .v14 import assignment_slots
+    try:
+        return sorted(set(assignment_slots(a, date)))
+    except Exception:
+        return []
+
+
+def day_lessons(assignment_id, date):
+    return db().q("SELECT * FROM lessons WHERE assignment_id=? AND date=? ORDER BY num, id", (int(assignment_id), date))
+
+
+def find_lesson(assignment_id, date, sched_no=None):
+    """Существующая запись урока в журнале для урока №sched_no по расписанию (или None)."""
+    ls = day_lessons(assignment_id, date)
+    if not ls:
+        return None
+    nos = sched_nos(assignment_id, date)
+    if sched_no and sched_no in nos:
+        k = nos.index(sched_no)
+        return ls[k] if k < len(ls) else None
+    if sched_no and not nos:
+        return ls[0] if len(ls) == 1 else (ls[sched_no - 1] if 0 < sched_no <= len(ls) else ls[-1])
+    return ls[-1]
+
+
+def lesson_bell_no(l):
+    """Номер урока по расписанию/звонкам для записи журнала (для времени начала/конца урока)."""
+    nos = sched_nos(l["assignment_id"], l["date"])
+    if nos:
+        ls = day_lessons(l["assignment_id"], l["date"])
+        ids = [x["id"] for x in ls]
+        if l["id"] in ids:
+            k = ids.index(l["id"])
+            if k < len(nos):
+                return nos[k]
+        return nos[-1] if nos else l["num"]
+    return l["num"]
+
+
+def create_lesson(a, date, user):
+    """Новая запись урока в журнале — так же, как кнопка «Добавить урок» (тема и ДЗ берутся из КТП)."""
+    from .api import _ktp_next
+    num = (db().val("SELECT COUNT(*) FROM lessons WHERE assignment_id=? AND date=?", (a["id"], date)) or 0) + 1
+    nxt = _ktp_next(a["id"])
+    topic = (nxt or {}).get("topic") or ""
+    hw = (nxt or {}).get("homework") or ""
+    sub = None
+    if not auth.can_edit_assignment(db(), user, a["id"]):
+        r = db().one("SELECT id FROM substitutions WHERE assignment_id=? AND date=? ORDER BY lesson_no LIMIT 1", (a["id"], date))
+        sub = r["id"] if r else None
+    return db().ex("INSERT INTO lessons(assignment_id,date,num,topic,homework,work_type,ktp_id,sub_id) VALUES(?,?,?,?,?,?,?,?)",
+                   (a["id"], date, num, topic, hw, "", (nxt or {}).get("id"), sub))
+
+
 def _lesson_bounds(l):
-    b = bells().get(str(l["num"])) or bells().get(l["num"])
+    bn = lesson_bell_no(l)
+    b = bells().get(str(bn)) or bells().get(bn)
     if not b:
         return None, None
     a, e = _mins(b[0]), _mins(b[1])
@@ -493,7 +588,7 @@ def api_lessons_today(req):
             ok = True
         if not ok:
             continue
-        les = db().one("SELECT id FROM lessons WHERE assignment_id=? AND date=? AND num=?", (a["id"], date, it["lesson_no"]))
+        les = find_lesson(a["id"], date, it["lesson_no"])
         b = bells().get(str(it["lesson_no"]))
         out.append({"assignment_id": a["id"], "lesson_id": les["id"] if les else None, "num": it["lesson_no"],
                     "subject": a["subject"], "group": a.get("group_name") or "", "class_id": a["class_id"],
@@ -539,11 +634,11 @@ def api_lesson_open(req):
         num = _guess_num(a, date)
     probe = {"assignment_id": a["id"], "date": date, "num": num}
     need(can_input_lesson(req.user, probe), "Это не ваш предмет и не ваш класс")
-    les = db().one("SELECT id FROM lessons WHERE assignment_id=? AND date=? AND num=?", (a["id"], date, num))
-    if les:
+    explicit = bool(d.get("num"))
+    les = find_lesson(a["id"], date, num if explicit else None)
+    if les:                                   # запись урока уже есть в журнале — используем её, дубликат не создаём
         return {"lesson_id": les["id"], "created": False}
-    lid = db().ex("INSERT INTO lessons(assignment_id,date,num,topic,homework,work_type) VALUES(?,?,?,?,?,?)",
-                  (a["id"], date, num, "", "", ""))
+    lid = create_lesson(a, date, req.user)
     return {"lesson_id": lid, "created": True}
 
 
@@ -733,7 +828,7 @@ def api_lesson_events(req, lid):
             c["neg"] += 1
     names = dict((s["id"], R.fio(s)) for s in studs)
     return {
-        "lesson": {"id": l["id"], "date": l["date"], "num": l["num"], "subject": l["subject"], "class_id": l["class_id"],
+        "lesson": {"id": l["id"], "date": l["date"], "num": lesson_bell_no(l), "subject": l["subject"], "class_id": l["class_id"],
                    "class": R.class_name(l), "group": l.get("group_name") or "", "ended_at": end_row["ended_at"] if end_row else None},
         "students": [{"id": s["id"], "name": R.fio(s), "short": _fio_short(s), "state": state.get(s["id"], "in"),
                       "pos": counts.get(s["id"], {}).get("pos", 0), "neg": counts.get(s["id"], {}).get("neg", 0),
@@ -1210,7 +1305,7 @@ def kiosk_snapshot(class_id):
     for e in evs:
         key = e["lesson_id"] or 0
         r = per.setdefault(key, {"lesson_id": key, "subject": lessons[key]["subject"] if key in lessons else "Вне урока",
-                                 "num": lessons[key]["num"] if key in lessons else 0, "pos": 0, "neg": 0})
+                                 "num": lesson_bell_no(lessons[key]) if key in lessons else 0, "pos": 0, "neg": 0})
         if e["polarity"] == "pos":
             r["pos"] += 1
             top[e["student_id"]] = top.get(e["student_id"], 0) + 1
