@@ -287,6 +287,40 @@ def get_assignment(aid):
     return a
 
 
+def eff_scheme(a, y=None):
+    """Вид аттестации предмета: свой (assignments.scheme) или как у учебного года."""
+    return R.eff_scheme_of(db(), a, y)
+
+
+def ensure_periods(year_id, scheme):
+    """Создать недостающие периоды для вида аттестации, отличного от года (полугодия из четвертей и наоборот)."""
+    y = db().one("SELECT * FROM years WHERE id=?", (year_id,))
+    if not y:
+        return
+    have = dict((p["kind"], p) for p in db().q("SELECT * FROM periods WHERE year_id=?", (year_id,)))
+    start = int((y["start_date"] or "2000")[:4]) if y.get("start_date") else 2000
+    want = {}
+    if scheme == "halves":
+        q = [have.get(k) for k in ("q1", "q2", "q3", "q4")]
+        dq = dict((k, (a, b)) for k, _n, a, b in _default_periods(start, "quarters"))
+        def d(i, k, j):
+            return (q[i][("start_date", "end_date")[j]] if q[i] and q[i]["start_date"] else dq[k][j])
+        want = {"h1": ("1 полугодие", d(0, "q1", 0), d(1, "q2", 1)), "h2": ("2 полугодие", d(2, "q3", 0), d(3, "q4", 1))}
+    else:
+        want = dict((k, (n, a, b)) for k, n, a, b in _default_periods(start, "quarters"))
+    for k, (n, a, b) in want.items():
+        if k not in have:
+            db().ex("INSERT INTO periods(year_id,kind,name,start_date,end_date,locked) VALUES(?,?,?,?,?,0)", (year_id, k, n, a, b))
+
+
+def period_for_extract(year_id, kinds, date_to, date_from=""):
+    return R.period_for_extract(db(), year_id, kinds, date_to, date_from)
+
+
+def extract_values(a, student_ids, period):
+    return R.extract_values(db(), a, student_ids, period)
+
+
 def need_journal_for(a):
     """Факультативам/объединениям журнал посещения доступен всегда,
     остальным — только если электронный журнал включён."""
@@ -411,10 +445,11 @@ def api_me(req):
             "department_mode": is_department_mode(),
             "hidden_fields": hidden_fields(), "hideable": HIDEABLE,
             "categories": G.CATEGORIES,
-            "marks": {"current": [str(i) for i in range(1, 11)] + G.SPECIAL_CURRENT,
-                      "final": [str(i) for i in range(1, 11)] + G.SPECIAL_FINAL,
+            "marks": {"current": [str(i) for i in range(1, G.MAX + 1)] + G.SPECIAL_CURRENT,
+                      "final": [str(i) for i in range(1, G.MAX + 1)] + G.SPECIAL_FINAL,
                       "behavior": G.BEHAVIOR, "attend": G.ATTEND_VALUES},
             "levels": [{"code": c, "name": n, "range": r} for c, n, r in G.LEVELS],
+            "scale": G.MAX, "sou_weights": dict((str(k), v) for k, v in G.SOU_WEIGHTS.items()),
             "about": api_about(req)}
 
 
@@ -453,10 +488,17 @@ def api_rules_put(req):
     need_admin(req)
     d = req.json()
     r = R.rules(db())
+    old_scale = r["grade_scale"]
+    if "grade_scale" in d:
+        need(int(d["grade_scale"]) in (5, 10), "Шкала оценивания: 5 или 10 баллов", 400)
+        r["grade_scale"] = int(d["grade_scale"])
+        G.configure(r)
+        if r["grade_scale"] != old_scale and "kz_min_point" not in d:
+            r["kz_min_point"] = G.default_kz()          # порог качества знаний — по умолчанию для новой шкалы
     for k in ("min_marks_quarter", "min_marks_quarter_1h", "kz_min_point"):
         if k in d:
             v = int(d[k])
-            need(0 <= v <= 10, "Недопустимое значение " + k, 400)
+            need(0 <= v <= G.MAX, "Недопустимое значение " + k, 400)
             r[k] = v
     if "unexcused_na_as_zero" in d:
         r["unexcused_na_as_zero"] = bool(d["unexcused_na_as_zero"])
@@ -1117,6 +1159,19 @@ def api_assignments(req):
     return rows
 
 
+def _scheme_arg(d, cid):
+    """Вид аттестации предмета из запроса: quarters/halves или None (как у года). Недостающие периоды создаются."""
+    sc = d.get("scheme")
+    if sc not in ("quarters", "halves"):
+        return None
+    c = db().one("SELECT year_id FROM classes WHERE id=?", (cid,))
+    y = db().one("SELECT scheme FROM years WHERE id=?", (c["year_id"],)) if c else None
+    if not y or y["scheme"] == sc:
+        return None
+    ensure_periods(c["year_id"], sc)
+    return sc
+
+
 @router.route("POST", "/api/assignments")
 def api_assignment_create(req):
     need_manage(req)
@@ -1134,7 +1189,7 @@ def api_assignment_create(req):
         try:
             insert("assignments", {"class_id": cid, "subject_id": int(sbid), "teacher_id": d.get("teacher_id") or None,
                                    "group_name": (d.get("group_name") or "").strip(), "hours": d.get("hours") or 1,
-                                   "eval_type": ev})
+                                   "eval_type": ev, "scheme": _scheme_arg(d, cid)})
             n += 1
         except Exception:
             pass
@@ -1173,6 +1228,10 @@ def api_assignment_put(req, aid):
     data = pick(d, ["group_name", "hours", "eval_type"])
     if "teacher_id" in d:
         data["teacher_id"] = d["teacher_id"] or None
+    if "scheme" in d:
+        cur = db().one("SELECT class_id FROM assignments WHERE id=?", (int(aid),))
+        need(cur, "Предмет не найден", 404)
+        data["scheme"] = _scheme_arg(d, cur["class_id"])
     update("assignments", int(aid), data)
     if "student_ids" in d:
         with db().tx():
@@ -1231,6 +1290,24 @@ def api_assignment_del(req, aid):
 
 
 # ================================================================ журнал
+def _extract_list(a, period, student_ids):
+    """Выписки учащихся по этому предмету, попавшие в период журнала (для списка под таблицей)."""
+    if not period:
+        return []
+    kinds = [k for k, _ in G.period_kinds(eff_scheme(a))]
+    out = {}
+    for r in db().q("SELECT e.id, e.student_id, e.institution, e.date_from, e.date_to, m.value FROM extract_marks m "
+                    "JOIN extracts e ON e.id=m.extract_id WHERE m.assignment_id=? ORDER BY e.date_to, e.id, m.id", (a["id"],)):
+        if r["student_id"] not in student_ids:
+            continue
+        p = period_for_extract(a["year_id"], kinds, r["date_to"], r["date_from"])
+        if p and p["id"] == period["id"]:
+            e = out.setdefault(r["id"], {"id": r["id"], "student_id": r["student_id"], "institution": r["institution"],
+                                         "date_from": r["date_from"], "date_to": r["date_to"], "values": []})
+            e["values"].append(r["value"])
+    return list(out.values())
+
+
 @router.route("GET", "/api/journal/:aid")
 def api_journal(req, aid):
     aid = int(aid)
@@ -1246,7 +1323,10 @@ def api_journal(req, aid):
         sql += "AND substr(date,1,7)=? "
         args.append(month)
     else:
-        kind = req.arg("period") or "q1"
+        sch = eff_scheme(a)
+        kind = req.arg("period") or ("h1" if sch == "halves" else "q1")
+        if kind not in [k for k, _ in G.period_kinds(sch)]:
+            kind = G.period_kinds(sch)[0][0]
         p = db().one("SELECT * FROM periods WHERE year_id=? AND kind=?", (a["year_id"], kind))
         if p and p["start_date"] and p["end_date"]:
             sql += "AND date>=? AND date<=? "
@@ -1278,12 +1358,15 @@ def api_journal(req, aid):
     for f in db().q("SELECT student_id, kind, value, excused FROM final_marks WHERE assignment_id=?", (aid,)):
         finals["%d_%s" % (f["student_id"], f["kind"])] = {"value": f["value"], "excused": f["excused"]}
     sugg = {}
+    ext = extract_values(a, set(s["id"] for s in studs), p) if p else {}
     for s in studs:
         vals = [marks.get("%d_%d" % (l["id"], s["id"])) for l in lessons]
-        vals = [v for v in vals if v]
+        vals = [v for v in vals if v] + ext.get(s["id"], [])
         sugg[s["id"]] = G.suggest_period_mark(vals, a["hours"], rl)
     can_edit = auth.can_edit_assignment(db(), req.user, aid)
-    periods = db().q("SELECT * FROM periods WHERE year_id=? ORDER BY id", (a["year_id"],))
+    skinds = [k for k, _ in G.period_kinds(eff_scheme(a))]
+    periods = [x for x in db().q("SELECT * FROM periods WHERE year_id=? ORDER BY id", (a["year_id"],)) if x["kind"] in skinds]
+    periods.sort(key=lambda x: skinds.index(x["kind"]))
     labels = sorted(set(s.get("class_label") for s in studs if s.get("class_label")))
     if a.get("is_attend") and len(labels) > 1:
         a["class_name"] = "сборная: " + ", ".join(labels[:4]) + ("…" if len(labels) > 4 else "")
@@ -1295,6 +1378,7 @@ def api_journal(req, aid):
             "custom_order": bool(db().val("SELECT 1 FROM journal_order WHERE assignment_id=? LIMIT 1", (aid,))),
             "can_order": can_edit and not bool(p and p["locked"] and not auth.can_admin(req.user)) or auth.can_admin(req.user),
             "marks": marks, "finals": finals, "suggest": sugg, "can_edit": can_edit,
+            "scheme": eff_scheme(a), "extracts": ext, "extract_list": _extract_list(a, p, set(s["id"] for s in studs)),
             "locked": bool(p and p["locked"]) and not auth.can_admin(req.user)}
 
 
@@ -1487,8 +1571,9 @@ def api_finals(req, aid):
     a = get_assignment(aid)
     need(auth.can_view_class(db(), req.user, a["class_id"]))
     y = db().one("SELECT * FROM years WHERE id=?", (a["year_id"],))
-    kinds = G.all_kinds(y["scheme"])
-    pkinds = [k for k, _ in G.period_kinds(y["scheme"])]
+    sch = eff_scheme(a, y)
+    kinds = G.all_kinds(sch)
+    pkinds = [k for k, _ in G.period_kinds(sch)]
     studs = R.assignment_students(db(), a)
     fm = {}
     for f in db().q("SELECT * FROM final_marks WHERE assignment_id=?", (aid,)):
@@ -1505,6 +1590,7 @@ def api_finals(req, aid):
                 vals = [r["value"] for r in db().q(
                     "SELECT m.value FROM marks m JOIN lessons l ON l.id=m.lesson_id WHERE l.assignment_id=? AND m.student_id=? "
                     "AND l.date>=? AND l.date<=? ORDER BY l.date", (aid, s["id"], p["start_date"], p["end_date"]))]
+                vals += extract_values(a, {s["id"]}, p).get(s["id"], [])
                 sugg[k] = G.suggest_period_mark(vals, a["hours"], rl)
         sugg["year"] = G.suggest_year_mark([sf.get(k, {}) for k in pkinds], rl)
         rows.append({"id": s["id"], "name": R.fio(s), "finals": sf, "suggest": sugg})
@@ -1525,6 +1611,8 @@ def api_finals_save(req):
                  "Отметки по предмету «{}» может выставлять учитель предмета или классный руководитель".format(a["subject"]))
             kind = it.get("kind")
             need(kind in valid, "Неверный вид отметки", 400)
+            need(kind in [k for k, _ in G.all_kinds(eff_scheme(a))], "По предмету «{}» аттестация ведётся по {}".format(
+                a["subject"], "четвертям" if eff_scheme(a) == "quarters" else "полугодиям"), 400)
             need(not locked_kind(a["class_id"], kind) or auth.can_admin(req.user), "Период «{}» закрыт".format(G.kind_name(kind)), 400)
             v = G.normalize(it.get("value"), "final")
             if v and a["eval_type"] == "pass" and G.is_point(v):
@@ -1539,6 +1627,124 @@ def api_finals_save(req):
             saved.append({"assignment_id": a["id"], "student_id": int(it["student_id"]), "kind": kind, "value": v})
     db().audit(req.user, req.ip, "finals_saved", items[:50])
     return {"ok": True, "saved": saved}
+
+
+# ================================================================ выписки оценок (санаторий, больница)
+def _extract_json(e):
+    marks = db().q("SELECT m.id, m.assignment_id, m.value, sb.name AS subject FROM extract_marks m JOIN assignments a ON a.id=m.assignment_id "
+                   "JOIN subjects sb ON sb.id=a.subject_id WHERE m.extract_id=? ORDER BY sb.sort, sb.name, m.id", (e["id"],))
+    subj = {}
+    for m in marks:
+        subj.setdefault(m["assignment_id"], {"assignment_id": m["assignment_id"], "subject": m["subject"], "values": []})["values"].append(m["value"])
+    return {"id": e["id"], "student_id": e["student_id"], "institution": e["institution"], "date_from": e["date_from"],
+            "date_to": e["date_to"], "note": e["note"] or "", "subjects": list(subj.values())}
+
+
+@router.route("GET", "/api/students/:sid/extracts")
+def api_extracts(req, sid):
+    sid = int(sid)
+    cl = db().one("SELECT class_id FROM class_students WHERE student_id=? ORDER BY (date_out='' OR date_out IS NULL) DESC, class_id DESC LIMIT 1", (sid,))
+    need(cl and auth.can_view_class(db(), req.user, cl["class_id"]))
+    out = []
+    for e in db().q("SELECT * FROM extracts WHERE student_id=? ORDER BY date_from, id", (sid,)):
+        out.append(_extract_json(e))
+    return {"items": out}
+
+
+def _extract_marks_in(d, student_id, user):
+    """Проверить и разобрать оценки выписки: [{assignment_id, values: "6 6 5" | [..]}] -> [(assignment, [values])]."""
+    rl = R.rules(db())
+    res = []
+    for it in d.get("marks") or []:
+        a = get_assignment(int(it["assignment_id"]))
+        need(auth.can_edit_finals(db(), user, a["id"], a["class_id"]),
+             "Отметки по предмету «{}» может вносить учитель предмета или классный руководитель".format(a["subject"]), 403)
+        need(a["eval_type"] == "points", "По предмету «{}» отметки баллами не ставятся".format(a["subject"]), 400)
+        grp = set(r["student_id"] for r in db().q("SELECT student_id FROM assignment_students WHERE assignment_id=?", (a["id"],)))
+        need(not grp or student_id in grp, "Учащийся не входит в группу по предмету «{}»".format(a["subject"]), 400)
+        vals = it.get("values") or []
+        if isinstance(vals, str):
+            vals = re.split(r"[\s,;]+", vals.strip())
+        vals = [str(v).strip() for v in vals if str(v).strip()]
+        for v in vals:
+            need(G.is_point(v), "Отметка «{}» по предмету «{}»: допустимы баллы 1–{}".format(v, a["subject"], G.MAX), 400)
+        if vals:
+            res.append((a, vals))
+    return res
+
+
+def _extract_check(d):
+    inst = (d.get("institution") or "").strip()
+    df, dt = (d.get("date_from") or "").strip(), (d.get("date_to") or "").strip()
+    need(inst, "Укажите учреждение (санаторий, больница…)", 400)
+    need(re.match(r"^\d{4}-\d{2}-\d{2}$", df) and re.match(r"^\d{4}-\d{2}-\d{2}$", dt), "Укажите период выписки (даты «с» и «по»)", 400)
+    need(df <= dt, "Дата «с» позже даты «по»", 400)
+    return inst, df, dt
+
+
+def _extract_period_locked(a, dt, df, user):
+    sch = [k for k, _ in G.period_kinds(eff_scheme(a))]
+    p = period_for_extract(a["year_id"], sch, dt, df)
+    need(not (p and p["locked"]) or auth.can_admin(user), "Период «{}» закрыт".format(p["name"] if p else ""), 400)
+
+
+@router.route("POST", "/api/extracts")
+def api_extract_create(req):
+    """Выписка оценок: {student_id, institution, date_from, date_to, note, marks:[{assignment_id, values:"6 6 5"}]}.
+    Не привязана к дате урока; учитывается при выставлении отметки за тот период, в который попадает дата «по»."""
+    d = req.json()
+    sid = int(d["student_id"])
+    need(db().one("SELECT 1 AS x FROM students WHERE id=?", (sid,)), "Учащийся не найден", 404)
+    inst, df, dt = _extract_check(d)
+    marks = _extract_marks_in(d, sid, req.user)
+    need(marks, "Внесите хотя бы одну отметку", 400)
+    with db().tx():
+        for a, _v in marks:
+            _extract_period_locked(a, dt, df, req.user)
+        eid = insert("extracts", {"student_id": sid, "institution": inst, "date_from": df, "date_to": dt,
+                                  "note": (d.get("note") or "").strip(), "created_by": req.user["id"], "created_at": now()})
+        for a, vals in marks:
+            for v in vals:
+                db().ex("INSERT INTO extract_marks(extract_id,assignment_id,value) VALUES(?,?,?)", (eid, a["id"], v))
+    db().audit(req.user, req.ip, "extract_added", {"student": sid, "id": eid, "from": df, "to": dt})
+    return _extract_json(db().one("SELECT * FROM extracts WHERE id=?", (eid,)))
+
+
+def _extract_owned(req, eid):
+    e = db().one("SELECT * FROM extracts WHERE id=?", (int(eid),))
+    need(e, "Выписка не найдена", 404)
+    rows = db().q("SELECT DISTINCT a.id, a.class_id FROM extract_marks m JOIN assignments a ON a.id=m.assignment_id WHERE m.extract_id=?", (e["id"],))
+    ok = auth.can_admin(req.user) or e["created_by"] == req.user["id"] or \
+        (rows and all(auth.can_edit_finals(db(), req.user, r["id"], r["class_id"]) for r in rows))
+    need(ok, "Нет прав на изменение выписки", 403)
+    return e
+
+
+@router.route("PUT", "/api/extracts/:eid")
+def api_extract_put(req, eid):
+    e = _extract_owned(req, eid)
+    d = req.json()
+    inst, df, dt = _extract_check(d)
+    marks = _extract_marks_in(d, e["student_id"], req.user)
+    need(marks, "Внесите хотя бы одну отметку", 400)
+    with db().tx():
+        for a, _v in marks:
+            _extract_period_locked(a, dt, df, req.user)
+        update("extracts", e["id"], {"institution": inst, "date_from": df, "date_to": dt, "note": (d.get("note") or "").strip()})
+        db().ex("DELETE FROM extract_marks WHERE extract_id=?", (e["id"],))
+        for a, vals in marks:
+            for v in vals:
+                db().ex("INSERT INTO extract_marks(extract_id,assignment_id,value) VALUES(?,?,?)", (e["id"], a["id"], v))
+    db().audit(req.user, req.ip, "extract_changed", {"id": e["id"]})
+    return _extract_json(db().one("SELECT * FROM extracts WHERE id=?", (e["id"],)))
+
+
+@router.route("DELETE", "/api/extracts/:eid")
+def api_extract_delete(req, eid):
+    e = _extract_owned(req, eid)
+    db().ex("DELETE FROM extracts WHERE id=?", (e["id"],))
+    db().audit(req.user, req.ip, "extract_deleted", {"id": e["id"], "student": e["student_id"]})
+    return {"ok": True}
 
 
 # ================================================================ ведомость класса (ввод)
@@ -1559,7 +1765,8 @@ def api_sheet(req, cid):
     for a in asg:
         if a["subject_id"] not in subjects:
             subjects[a["subject_id"]] = {"subject_id": a["subject_id"], "name": a["subject"], "short": a["short"] or a["subject"],
-                                         "eval_type": a["eval_type"], "teachers": [], "editable": False}
+                                         "eval_type": a["eval_type"], "teachers": [], "editable": False,
+                                         "kinds": [k for k, _ in G.all_kinds(eff_scheme(a, y))]}
             order.append(a["subject_id"])
         sb = subjects[a["subject_id"]]
         t = R.teacher_of(a)
@@ -1587,7 +1794,7 @@ def api_sheet(req, cid):
     if has_beh:
         beh = {str(r["student_id"]): r["value"] for r in db().q("SELECT student_id,value FROM behavior WHERE class_id=? AND kind=?", (cid, kind))}
     p = db().one("SELECT * FROM periods WHERE year_id=? AND kind=?", (y["id"], kind)) if y else None
-    return {"class": c, "kind": kind, "kind_name": G.kind_name(kind), "kinds": [{"kind": k, "name": n} for k, n in G.all_kinds(y["scheme"] if y else "quarters")],
+    return {"class": c, "kind": kind, "kind_name": G.kind_name(kind), "kinds": [{"kind": k, "name": n} for k, n in R.year_kinds(db(), y)],
             "students": [{"id": s["id"], "name": R.fio(s)} for s in studs],
             "subjects": [subjects[i] for i in order], "cellaid": cellaid, "editable": editable, "cells": cells,
             "behavior": beh, "has_behavior": has_beh, "can_behavior": has_beh and auth.can_edit_behavior(db(), req.user, cid),
@@ -1741,6 +1948,25 @@ def rep_school_subjects(req):
 def rep_levels_parallel(req):
     need(auth.can_view_all(req.user))
     return table_response(req, R.levels_by_parallel(db(), year_arg(req), _kind(req)))
+
+
+@router.route("GET", "/api/reports/class_summary")
+def rep_class_summary(req):
+    """1.6.2: отметки по всем предметам за период, количественная характеристика, выделяющиеся отметки."""
+    cid = req.arg("class_id", cast=int)
+    need(cid, "Выберите класс", 400)
+    need(auth.can_view_class(db(), req.user, cid))
+    kind = req.arg("kind") or "q1"
+    need(kind in [k for k, _ in G.period_kinds("quarters") + G.period_kinds("halves") + G.FINAL_KINDS], "Неверный период", 400)
+    try:
+        dev = float(req.arg("deviation") or 2)
+    except ValueError:
+        dev = 2
+    dev = max(0.0, min(dev, G.MAX))
+    if dev == int(dev):
+        dev = int(dev)
+    return table_response(req, R.class_summary(db(), cid, kind, dev, (req.arg("calc") or "1") != "0",
+                                               "low" if req.arg("dir") == "low" else "both"))
 
 
 @router.route("GET", "/api/reports/builder")

@@ -176,13 +176,18 @@ def make_handler(app):
             if not os.path.isfile(full):
                 full = os.path.join(static_dir, "index.html")
             ctype = mimetypes.guess_type(full)[0] or "application/octet-stream"
+            if full.endswith(".webmanifest"):
+                ctype = "application/manifest+json"
             if ctype.startswith("text/") or ctype in ("application/javascript",):
                 ctype += "; charset=utf-8"
             if full.endswith(".js"):
                 ctype = "application/javascript; charset=utf-8"
             with open(full, "rb") as f:
                 data = f.read()
-            self._send(200, data, ctype, [("Cache-Control", "no-cache")])
+            hdr = [("Cache-Control", "no-cache")]
+            if full.endswith("sw.js"):
+                hdr.append(("Service-Worker-Allowed", "/"))
+            self._send(200, data, ctype, hdr)
 
         def _dispatch(self, method):
             url = urlparse(self.path)

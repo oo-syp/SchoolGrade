@@ -104,7 +104,7 @@ class V161(unittest.TestCase):
         self.cl["dir"].call("GET", "/api/reports/builder" + q + "&type=nope", expect=400)
 
     def test_05_schema(self):
-        self.assertEqual(self.app.db.val("SELECT value FROM meta WHERE key='schema'"), "8")
+        self.assertEqual(self.app.db.val("SELECT value FROM meta WHERE key='schema'"), "9")
 
 
 if __name__ == "__main__":

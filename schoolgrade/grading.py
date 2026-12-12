@@ -16,6 +16,9 @@
 from decimal import Decimal, ROUND_HALF_UP
 
 # ---------------------------------------------------------------- отметки
+# Шкала оценивания: 10 баллов (Республика Беларусь) или 5 баллов (школы РФ). Выбирается в правилах
+# («grade_scale»); configure() переключает все функции модуля. Списки и словари меняются «на месте».
+MAX = 10
 POINTS = [str(i) for i in range(1, 11)]
 
 PASS = "зач."         # зачтено
@@ -57,17 +60,28 @@ ALIASES = {
 }
 
 # Пять уровней результатов учебной деятельности (10-балльная шкала)
-LEVELS = [
+LEVELS_10 = [
     ("low", "Низкий", (1, 2)),
     ("sat", "Удовлетворительный", (3, 4)),
     ("mid", "Средний", (5, 6)),
     ("suf", "Достаточный", (7, 8)),
     ("high", "Высокий", (9, 10)),
 ]
+# Пятибалльная шкала: отметки «2» и ниже — низкий уровень
+LEVELS_5 = [
+    ("low", "Низкий", (1, 2)),
+    ("sat", "Удовлетворительный", (3, 3)),
+    ("suf", "Хороший", (4, 4)),
+    ("high", "Отличный", (5, 5)),
+]
+LEVELS = list(LEVELS_10)
 
 # Весовые коэффициенты для СОУ (степень обученности учащихся),
 # как в программе «Старт ШКОЛА» (методика В.П. Симонова для 10-балльной шкалы)
-SOU_WEIGHTS = {10: 100, 9: 96, 8: 90, 7: 74, 6: 55, 5: 45, 4: 40, 3: 32, 2: 20, 1: 12}
+SOU_WEIGHTS_10 = {10: 100, 9: 96, 8: 90, 7: 74, 6: 55, 5: 45, 4: 40, 3: 32, 2: 20, 1: 12}
+# Для 5-балльной шкалы — классические веса СОУ: «5» — 100 %, «4» — 64 %, «3» — 36 %, «2» — 16 %
+SOU_WEIGHTS_5 = {5: 100, 4: 64, 3: 36, 2: 16, 1: 7}
+SOU_WEIGHTS = dict(SOU_WEIGHTS_10)
 
 DEFAULT_RULES = {
     "min_marks_quarter": 3,          # минимум текущих отметок для четвертной
@@ -76,7 +90,33 @@ DEFAULT_RULES = {
     "show_left_students": False,    # 1.6.1: показывать выбывших учащихся в журналах серыми неактивными строками
     "unexcused_na_as_zero": True,    # н/а без уважительной причины = 0 при расчёте годовой
     "period_scheme": "quarters",     # quarters | halves
+    "grade_scale": 10,               # 1.6.2: 10 — десятибалльная (РБ), 5 — пятибалльная (РФ)
 }
+
+
+def configure(rules=None):
+    """Переключить шкалу оценивания по правилам школы. Вызывается при каждом чтении правил."""
+    global MAX
+    sc = 5 if int((rules or {}).get("grade_scale") or 10) == 5 else 10
+    if sc == MAX:
+        return sc
+    MAX = sc
+    POINTS[:] = [str(i) for i in range(1, sc + 1)]
+    LEVELS[:] = LEVELS_5 if sc == 5 else LEVELS_10
+    SOU_WEIGHTS.clear()
+    SOU_WEIGHTS.update(SOU_WEIGHTS_5 if sc == 5 else SOU_WEIGHTS_10)
+    return sc
+
+
+def default_kz(scale=None):
+    """Порог «качества знаний» по умолчанию: 6 баллов из 10 или «4» из 5."""
+    return 4 if (scale or MAX) == 5 else 6
+
+
+def kz_threshold(rules):
+    """Порог качества знаний с учётом шкалы (значение из правил не может превышать максимум)."""
+    v = int((rules or {}).get("kz_min_point") or default_kz())
+    return min(max(v, 1), MAX)
 
 
 def normalize(value, kind="final"):
@@ -98,19 +138,19 @@ def normalize(value, kind="final"):
         if canon in ATTEND_VALUES:
             return canon
         raise ValueError("Факультатив/объединение: допустимо «н» (не был) или «выб» (выбыл)")
-    if v.isdigit() and 1 <= int(v) <= 10:
+    if v.isdigit() and 1 <= int(v) <= MAX:
         return str(int(v))
     canon = ALIASES.get(v, ALIASES.get(v.rstrip("."), v))
     allowed = SPECIAL_CURRENT if kind == "current" else SPECIAL_FINAL
     if canon in allowed:
         return canon
     if kind == "current":
-        raise ValueError("Отметка: 1–10, «н», «зач.», «незач.», «осв.»")
-    raise ValueError("Отметка: 1–10, «зач.», «незач.», «осв.», «н/а», «н/и»")
+        raise ValueError("Отметка: 1–{}, «н», «зач.», «незач.», «осв.»".format(MAX))
+    raise ValueError("Отметка: 1–{}, «зач.», «незач.», «осв.», «н/а», «н/и»".format(MAX))
 
 
 def is_point(v):
-    return isinstance(v, str) and v.isdigit() and 1 <= int(v) <= 10
+    return isinstance(v, str) and v.isdigit() and 1 <= int(v) <= MAX
 
 
 def round_math(x):
@@ -192,7 +232,7 @@ def stats(values, rules=None):
     """Показатели по набору отметок: количество по баллам и уровням,
     средний балл, КЗ %, СОУ %, количество н/а, зач. и т.д."""
     rules = dict(DEFAULT_RULES, **(rules or {}))
-    by_point = {i: 0 for i in range(1, 11)}
+    by_point = {i: 0 for i in range(1, MAX + 1)}
     other = {PASS: 0, FAIL: 0, EXEMPT: 0, NOT_ATT: 0, NOT_STUDIED: 0}
     for v in values:
         if is_point(v):
@@ -211,7 +251,7 @@ def stats(values, rules=None):
     }
     if n:
         res["avg"] = round(sum(p * c for p, c in by_point.items()) / n, 2)
-        good = sum(c for p, c in by_point.items() if p >= int(rules["kz_min_point"]))
+        good = sum(c for p, c in by_point.items() if p >= kz_threshold(rules))
         res["kz"] = round(good * 100.0 / n, 1)
         res["sou"] = round(sum(SOU_WEIGHTS[p] * c for p, c in by_point.items()) / n, 1)
     return res
@@ -229,6 +269,15 @@ def period_kinds(scheme="quarters"):
     if scheme == "halves":
         return [("h1", "1 полугодие"), ("h2", "2 полугодие")]
     return [("q1", "1 четверть"), ("q2", "2 четверть"), ("q3", "3 четверть"), ("q4", "4 четверть")]
+
+
+def schemes_kinds(schemes):
+    """Виды периодов для набора схем аттестации (объединение, без повторов)."""
+    out = []
+    for sc in ("quarters", "halves"):
+        if sc in schemes:
+            out += period_kinds(sc)
+    return out
 
 
 FINAL_KINDS = [("year", "Годовая"), ("exam", "Экзамен"), ("final", "Итоговая")]

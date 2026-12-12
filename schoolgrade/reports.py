@@ -5,7 +5,13 @@
 from . import grading as G
 from . import crypto
 
-LEVEL_COLS = [("high", "9–10"), ("suf", "7–8"), ("mid", "5–6"), ("sat", "3–4"), ("low", "1–2")]
+def level_cols():
+    """Столбцы уровней (от высокого к низкому) для текущей шкалы: [(код, «9–10»), …]."""
+    return [(code, "{}–{}".format(a, b) if a != b else str(a)) for code, _n, (a, b) in reversed(G.LEVELS)]
+
+
+def asc_levels():
+    return [(code, name) for code, name, _r in G.LEVELS]
 
 
 def fio(s, full=False):
@@ -19,6 +25,51 @@ def staff_short(s):
         return ""
     ini = "".join((x[0] + ".") for x in [s.get("first_name"), s.get("middle_name")] if x)
     return "{} {}".format(s["last_name"], ini).strip()
+
+
+def year_kinds(db, y):
+    """Виды отметок года: по схеме года + периоды другой схемы, если у каких-то предметов свой вид аттестации."""
+    sc = (y or {}).get("scheme") or "quarters"
+    other = "halves" if sc == "quarters" else "quarters"
+    extra = bool(y) and bool(db.val("SELECT 1 FROM assignments a JOIN classes c ON c.id=a.class_id WHERE c.year_id=? AND a.scheme=? LIMIT 1",
+                                    (y["id"], other)))
+    return G.schemes_kinds([sc, other] if extra else [sc]) + G.FINAL_KINDS
+
+
+def eff_scheme_of(db, a, y=None):
+    """Вид аттестации предмета: свой (assignments.scheme) или как у учебного года."""
+    if a.get("scheme") in ("quarters", "halves"):
+        return a["scheme"]
+    if y is None:
+        y = db.one("SELECT scheme FROM years WHERE id=?", (a.get("year_id"),)) if a.get("year_id") else None
+    return (y or {}).get("scheme") or "quarters"
+
+
+def period_for_extract(db, year_id, kinds, date_to, date_from=""):
+    """Период (из kinds), в который засчитывается выписка: содержащий дату окончания, иначе пересекающийся."""
+    ps = [p for p in db.q("SELECT * FROM periods WHERE year_id=?", (year_id,)) if p["kind"] in kinds and p["start_date"]]
+    for p in ps:
+        if p["start_date"] <= date_to <= p["end_date"]:
+            return p
+    over = [p for p in ps if p["start_date"] <= date_to and (date_from or date_to) <= p["end_date"]]
+    return over[-1] if over else None
+
+
+def extract_values(db, a, student_ids, period, y=None):
+    """{student_id: [значения выписок по предмету за период]} — учитываются при выставлении отметки за период.
+    a: строка нагрузки с year_id."""
+    out = {}
+    if not period or not student_ids:
+        return out
+    kinds = [k for k, _ in G.period_kinds(eff_scheme_of(db, a, y))]
+    for r in db.q("SELECT e.student_id, e.date_from, e.date_to, m.value FROM extract_marks m JOIN extracts e ON e.id=m.extract_id "
+                  "WHERE m.assignment_id=? ORDER BY e.date_to, m.id", (a["id"],)):
+        if r["student_id"] not in student_ids:
+            continue
+        p = period_for_extract(db, a["year_id"], kinds, r["date_to"], r["date_from"])
+        if p and p["id"] == period["id"]:
+            out.setdefault(r["student_id"], []).append(r["value"])
+    return out
 
 
 def class_name(c):
@@ -37,6 +88,10 @@ def fmt(x, nd=1):
 def rules(db):
     r = dict(G.DEFAULT_RULES)
     r.update(db.get_setting("rules", {}) or {})
+    r["grade_scale"] = 5 if int(r.get("grade_scale") or 10) == 5 else 10
+    G.configure(r)
+    if int(r.get("kz_min_point") or 0) > G.MAX:
+        r["kz_min_point"] = G.default_kz()
     return r
 
 
@@ -187,14 +242,14 @@ def class_sheet(db, class_id, kind):
 
 def _level_cells(st):
     out = []
-    for code, _ in LEVEL_COLS:
+    for code, _ in level_cols():
         out += [st["levels"][code], fmt(st["levels_pct"][code])]
     return out
 
 
 def _level_headers():
     h = []
-    for code, lbl in LEVEL_COLS:
+    for code, lbl in level_cols():
         h += [lbl, "%"]
     return h
 
@@ -231,8 +286,8 @@ def class_subjects(db, class_id, kind):
         "title": "Результаты учебной деятельности по предметам: {} класс, {}".format(class_name(c), kind_title(db, kind).lower()),
         "subtitle": "{}\n{} учебный год. Классный руководитель: {}".format(school_name(db), y["name"] if y else "", c.get("teacher") or "—"),
         "headers": headers, "rows": rows,
-        "widths": [4, 28, 20, 6, 7, 5, 5, 5, 6] + [5, 6] * 5 + [8, 7, 7],
-        "footer": ["КЗ — качество знаний (доля отметок {}–10 баллов); СОУ — степень обученности учащихся.".format(rl["kz_min_point"])],
+        "widths": [4, 28, 20, 6, 7, 5, 5, 5, 6] + [5, 6] * len(G.LEVELS) + [8, 7, 7],
+        "footer": ["КЗ — качество знаний (доля отметок {}–{} баллов); СОУ — степень обученности учащихся.".format(rl["kz_min_point"], G.MAX)],
     }
 
 
@@ -323,22 +378,21 @@ def parallel_subjects(db, year_id, grade, kind):
             order[sb["subject_id"]] = (sb["sort"], sb["subject"])
             d = data.setdefault(sb["subject_id"], [])
             d += [v for (sid, subj), v in fm.items() if subj == sb["subject_id"] and sid in studs]
-    headers = ["Предмет", "Отметок"] + _level_headers() + ["н/а"] + [str(p) for p in range(10, 0, -1)] + ["Ср. балл", "КЗ %", "СОУ %"]
+    headers = ["Предмет", "Отметок"] + _level_headers() + ["н/а"] + [str(p) for p in range(G.MAX, 0, -1)] + ["Ср. балл", "КЗ %", "СОУ %"]
     rows = []
     for sid in sorted(order, key=lambda k: order[k]):
         st = G.stats(data[sid], rl)
         rows.append([order[sid][1], st["count"]] + _level_cells(st) + [st["other"][G.NOT_ATT]]
-                    + [st["by_point"][p] for p in range(10, 0, -1)] + [fmt(st["avg"], 2), fmt(st["kz"]), fmt(st["sou"])])
+                    + [st["by_point"][p] for p in range(G.MAX, 0, -1)] + [fmt(st["avg"], 2), fmt(st["kz"]), fmt(st["sou"])])
     return {
         "name": "Параллель {}".format(grade),
         "title": "Аналитическая информация по предметам: {}-е классы, {}".format(grade, kind_title(db, kind).lower()),
         "subtitle": "{}\n{} учебный год, классов в параллели: {}".format(school_name(db), y["name"] if y else "", len(classes)),
         "headers": headers, "rows": rows,
-        "widths": [28, 8] + [5, 6] * 5 + [5] + [4] * 10 + [8, 7, 7],
+        "widths": [28, 8] + [5, 6] * len(G.LEVELS) + [5] + [4] * G.MAX + [8, 7, 7],
     }
 
 
-ASC_LEVELS = [("low", "Низкий"), ("sat", "Удовлетворит."), ("mid", "Средний"), ("suf", "Достаточный"), ("high", "Высокий")]
 
 
 def school_subjects(db, year_id, kind):
@@ -358,7 +412,7 @@ def school_subjects(db, year_id, kind):
             data[sb["subject_id"]] += vals
             nstud[sb["subject_id"]] = nstud.get(sb["subject_id"], 0) + len(studs)
     headers = ["Предмет", "Уч-ся"]
-    for _, lbl in ASC_LEVELS:
+    for _, lbl in asc_levels():
         headers += [lbl, "%"]
     headers += ["Ср. балл", "СОУ %", "КЗ %"]
     rows = []
@@ -367,12 +421,12 @@ def school_subjects(db, year_id, kind):
         st = G.stats(data[sid], rl)
         tot += data[sid]
         row = [order[sid][1], nstud.get(sid, 0)]
-        for code, _ in ASC_LEVELS:
+        for code, _ in asc_levels():
             row += [st["levels"][code], fmt(st["levels_pct"][code])]
         rows.append(row + [fmt(st["avg"], 2), fmt(st["sou"]), fmt(st["kz"])])
     st = G.stats(tot, rl)
     trow = ["ИТОГО по школе", ""]
-    for code, _ in ASC_LEVELS:
+    for code, _ in asc_levels():
         trow += [st["levels"][code], fmt(st["levels_pct"][code])]
     rows.append(trow + [fmt(st["avg"], 2), fmt(st["sou"]), fmt(st["kz"])])
     return {
@@ -384,9 +438,9 @@ def school_subjects(db, year_id, kind):
     }
 
 
-LEVELS_PAR_HEADERS = (["Параллель", "К-во учащихся"]
-                      + sum([[lbl + ", к-во", "%"] for _, lbl in ASC_LEVELS], [])
-                      + ["Средний балл", "СОУ", "Качество знаний"])
+def levels_par_headers():
+    return (["Параллель", "К-во учащихся"] + sum([[lbl + ", к-во", "%"] for _, lbl in asc_levels()], [])
+            + ["Средний балл", "СОУ", "Качество знаний"])
 
 
 def _pct(n, total):
@@ -397,10 +451,10 @@ def _parallel_levels_rows(db, classes, grades, kind, rl):
     """Строки «параллель × уровни» за один период (как в «Старт ШКОЛА»).
     Учащийся относится к уровню по самой низкой отметке; учитываются
     учащиеся, у которых есть балльные отметки за период."""
-    per = {g: {"n": 0, "lv": dict((c, 0) for c, _ in ASC_LEVELS), "vals": []} for g in grades}
+    per = {g: {"n": 0, "lv": dict((c, 0) for c, _ in asc_levels()), "vals": []} for g in grades}
     for c in classes:
         if c["grade"] not in per:
-            per[c["grade"]] = {"n": 0, "lv": dict((x, 0) for x, _ in ASC_LEVELS), "vals": []}
+            per[c["grade"]] = {"n": 0, "lv": dict((x, 0) for x, _ in asc_levels()), "vals": []}
         p = per[c["grade"]]
         subj = set(sb["subject_id"] for sb in subjects_of_class(db, c["id"]))
         fm = finals_map(db, c["id"], kind)
@@ -412,12 +466,12 @@ def _parallel_levels_rows(db, classes, grades, kind, rl):
                 p["lv"][lv] += 1
             p["vals"] += vals
     rows = []
-    tot = {"n": 0, "lv": dict((c, 0) for c, _ in ASC_LEVELS), "vals": []}
+    tot = {"n": 0, "lv": dict((c, 0) for c, _ in asc_levels()), "vals": []}
     for g in sorted(per):
         p = per[g]
         st = G.stats(p["vals"], rl)
         row = [g, p["n"]]
-        for code, _ in ASC_LEVELS:
+        for code, _ in asc_levels():
             row += [p["lv"][code], _pct(p["lv"][code], p["n"])]
             tot["lv"][code] += p["lv"][code]
         row += [fmt(st["avg"], 2), fmt(st["sou"], 2), fmt(st["kz"], 2)] if st["count"] else ["", "", ""]
@@ -426,7 +480,7 @@ def _parallel_levels_rows(db, classes, grades, kind, rl):
         tot["vals"] += p["vals"]
     st = G.stats(tot["vals"], rl)
     trow = ["Итого по школе", tot["n"]]
-    for code, _ in ASC_LEVELS:
+    for code, _ in asc_levels():
         trow += [tot["lv"][code], _pct(tot["lv"][code], tot["n"])]
     trow += [fmt(st["avg"], 2), fmt(st["sou"], 2), fmt(st["kz"], 2)] if st["count"] else ["", "", ""]
     rows.append(trow)
@@ -443,9 +497,9 @@ def levels_by_parallel(db, year_id, kind):
     lo, hi = plans.org_range(db.get_setting("org_type") or "secondary")
     grades = list(range(lo, hi + 1))
     sub = "{}\n{} учебный год".format(school_name(db), y.get("name", ""))
-    base = {"headers": LEVELS_PAR_HEADERS, "widths": [16, 9] + [7, 7] * 5 + [9, 8, 9],
+    base = {"headers": levels_par_headers(), "widths": [16, 9] + [7, 7] * len(G.LEVELS) + [9, 8, 9],
             "footer": ["Уровень учащегося определяется по самой низкой отметке; % — от количества учащихся параллели, имеющих отметки. "
-                       "Средний балл, СОУ и качество знаний (доля отметок {}–10) — по всем отметкам параллели.".format(rl["kz_min_point"])]}
+                       "Средний балл, СОУ и качество знаний (доля отметок {}–{}) — по всем отметкам параллели.".format(rl["kz_min_point"], G.MAX)]}
     if kind != "all":
         rep = dict(base)
         rep.update({"name": "Уровни по параллелям",
@@ -496,6 +550,9 @@ def lists_report(db, year_id, kind):
     y = db.one("SELECT * FROM years WHERE id=?", (year_id,))
     classes = db.q("SELECT * FROM classes WHERE year_id=? ORDER BY grade, letter", (year_id,))
     groups = {"high": [], "suf": [], "one56": [], "low": [], "na": []}
+    lv = dict((code, rng) for code, _n, rng in G.LEVELS)
+    hi_min, suf_min, low_max = lv["high"][0], lv["suf"][0], lv["low"][1]
+    mid = lv.get("mid")  # средний уровень есть только в 10-балльной шкале
     for c in classes:
         subs = {sb["subject_id"]: sb["subject"] for sb in subjects_of_class(db, c["id"])}
         fm = finals_map(db, c["id"], kind)
@@ -505,25 +562,29 @@ def lists_report(db, year_id, kind):
             pts = [int(v) for v in vals if G.is_point(v)]
             name = [class_name(c), fio(s)]
             nas = [n for n, v in items if v == G.NOT_ATT]
-            lows = ["{} ({})".format(n, v) for n, v in items if G.is_point(v) and int(v) <= 2]
+            lows = ["{} ({})".format(n, v) for n, v in items if G.is_point(v) and int(v) <= low_max]
             if nas:
                 groups["na"].append(name + [", ".join(nas)])
             if lows:
                 groups["low"].append(name + [", ".join(lows)])
             if pts and not nas and not lows:
                 mn = min(pts)
-                if mn >= 9:
+                if mn >= hi_min:
                     groups["high"].append(name + [""])
-                elif mn >= 7:
+                elif mn >= suf_min:
                     groups["suf"].append(name + [""])
-                c56 = [n for n, v in items if G.is_point(v) and int(v) in (5, 6)]
-                if len(c56) == 1 and all(int(v) >= 7 for v in vals if G.is_point(v) and int(v) not in (5, 6)):
-                    groups["one56"].append(name + [c56[0]])
-    titles = [("high", "Учащиеся, имеющие отметки только 9–10 баллов (высокий уровень)"),
-              ("suf", "Учащиеся, имеющие отметки 7–10 баллов (достаточный и высокий уровни)"),
-              ("one56", "Учащиеся с одной отметкой 5–6 баллов (резерв)"),
-              ("low", "Учащиеся, имеющие отметки 1–2 балла (низкий уровень)"),
-              ("na", "Учащиеся, не аттестованные по предметам (н/а)")]
+                if mid:
+                    c56 = [n for n, v in items if G.is_point(v) and mid[0] <= int(v) <= mid[1]]
+                    if len(c56) == 1 and all(int(v) >= suf_min for v in vals if G.is_point(v) and not (mid[0] <= int(v) <= mid[1])):
+                        groups["one56"].append(name + [c56[0]])
+    def rg(a, b):
+        return str(a) if a == b else "{}–{}".format(a, b)
+    titles = [("high", "Учащиеся, имеющие отметки только {} баллов (высокий уровень)".format(rg(hi_min, G.MAX))),
+              ("suf", "Учащиеся, имеющие отметки {} баллов (достаточный и высокий уровни)".format(rg(suf_min, G.MAX)))]
+    if mid:
+        titles.append(("one56", "Учащиеся с одной отметкой {} баллов (резерв)".format(rg(mid[0], mid[1]))))
+    titles += [("low", "Учащиеся, имеющие отметки {} баллов (низкий уровень)".format(rg(1, low_max))),
+               ("na", "Учащиеся, не аттестованные по предметам (н/а)")]
     rows = []
     for code, t in titles:
         rows.append(["", t + " — " + str(len(groups[code])), "", ""])
@@ -545,7 +606,7 @@ def student_card(db, student_id, year_id):
     y = db.one("SELECT * FROM years WHERE id=?", (year_id,))
     c = db.one("SELECT c.* FROM classes c JOIN class_students cs ON cs.class_id=c.id WHERE cs.student_id=? AND c.year_id=? "
                "ORDER BY (cs.date_out='' OR cs.date_out IS NULL) DESC LIMIT 1", (student_id, year_id))
-    kinds = G.all_kinds(y["scheme"] if y else "quarters")
+    kinds = year_kinds(db, y)
     headers = ["Предмет"] + [n for _, n in kinds]
     rows = []
     if c:
@@ -790,7 +851,7 @@ def report_cards(db, class_id, kinds=None, student_ids=None):
     """Данные для печати табелей успеваемости класса: по одному на учащегося."""
     c = get_class(db, class_id)
     y = db.one("SELECT * FROM years WHERE id=?", (c["year_id"],)) or {}
-    all_k = G.all_kinds(y.get("scheme") or "quarters")
+    all_k = year_kinds(db, y)
     names = dict(all_k)
     kinds = [k for k in (kinds or [k for k, _ in all_k]) if k in names]
     periods = dict((p["kind"], p) for p in db.q("SELECT * FROM periods WHERE year_id=?", (c["year_id"],)))
@@ -1004,16 +1065,16 @@ def builder_report(db, year_id, rtype, class_ids, subject_ids, date_from, date_t
                 lv = G.level_name(G.level_of(int(round(st["avg"])))) if st["avg"] else ""
                 rows.append([class_name(classes[c]), subs[i]["name"], st["count"], fmt(st["avg"], 2), fmt(st["kz"], 1), fmt(st["sou"], 1), lv])
         base.update({"title": "Успеваемость, качество знаний и СОУ", "headers": headers, "rows": rows, "widths": [12, 26, 10, 12, 14, 10, 18],
-                     "footer": ["Качество знаний — доля отметок {}–10 баллов; СОУ — степень обученности учащихся (по весам отметок).".format(rl["kz_min_point"])]})
+                     "footer": ["Качество знаний — доля отметок {}–{} баллов; СОУ — степень обученности учащихся (по весам отметок).".format(rl["kz_min_point"], G.MAX)]})
     elif rtype == "distribution":
-        headers = ["Класс", "Предмет"] + [str(p) for p in range(1, 11)] + ["Всего"]
+        headers = ["Класс", "Предмет"] + [str(p) for p in range(1, G.MAX + 1)] + ["Всего"]
         rows = []
         for c in cids:
             for i in scols:
                 v = [int(r["value"]) for r in marks if r["class_id"] == c and r["subject_id"] == i]
                 if not v:
                     continue
-                rows.append([class_name(classes[c]), subs[i]["name"]] + [v.count(p) or "" for p in range(1, 11)] + [len(v)])
+                rows.append([class_name(classes[c]), subs[i]["name"]] + [v.count(p) or "" for p in range(1, G.MAX + 1)] + [len(v)])
         base.update({"title": "Распределение отметок по предметам", "headers": headers, "rows": rows,
                      "widths": [12, 26] + [6] * 10 + [8], "footer": ["Количество отметок каждого балла за выбранный период."]})
     else:   # teacher
@@ -1040,3 +1101,169 @@ def builder_report(db, year_id, rtype, class_ids, subject_ids, date_from, date_t
         base.update({"title": "Учебная деятельность по учителям", "headers": headers, "rows": rows, "widths": [24, 26, 10, 12, 10, 12, 14],
                      "footer": ["Количество уроков — по журналу за период; средний балл и качество знаний — по текущим отметкам в баллах."]})
     return base
+
+
+# ================================================================ 1.6.2: сводная ведомость успеваемости класса с анализом
+def _summary_bands():
+    """Строки «Всего на x–MAX» нарастающие: самая низкая отметка учащегося не ниже x.
+    «Из них» — по самой низкой отметке: «на 7–10» (низшая ровно 7), «на 8–10» (низшая 8), «на 9–10» (низшая 9–10)."""
+    if G.MAX == 5:
+        return [("Всего на 4–5", (4, 5), [("из них на 4–5", (4, 4)), ("из них на 5", (5, 5))]),
+                ("Всего на 3–5", (3, 5), [])]
+    return [("Всего на 7–10", (7, 10), [("из них на 7–10", (7, 7)), ("из них на 8–10", (8, 8)), ("из них на 9–10", (9, 10))]),
+            ("Всего на 5–10", (5, 10), []),
+            ("Всего на 3–10", (3, 10), [])]
+
+
+def _crit(a, b):
+    return "низшая отметка {}".format(_rng(a, b))
+
+
+def _rng(a, b):
+    return str(a) if a == b else "{}–{}".format(a, b)
+
+
+def _calc_final(db, a, student_id, period, rl, y):
+    """Расчётная отметка за период по текущим отметкам и выпискам (если итоговая ещё не выставлена)."""
+    vals = [r["value"] for r in db.q(
+        "SELECT m.value FROM marks m JOIN lessons l ON l.id=m.lesson_id WHERE l.assignment_id=? AND m.student_id=? "
+        "AND l.date>=? AND l.date<=? ORDER BY l.date", (a["id"], student_id, period["start_date"], period["end_date"]))]
+    vals += extract_values(db, a, {student_id}, period, y).get(student_id, [])
+    r = G.suggest_period_mark(vals, a.get("hours"), rl)
+    return (r or {}).get("value") or ""
+
+
+def class_summary(db, class_id, kind, deviation=2, use_calc=True, dev_dir="both"):
+    """Отметки по всем предметам за период + количественная характеристика класса (для завуча)."""
+    c = get_class(db, class_id)
+    y = year_of_class(db, class_id) or {}
+    rl = rules(db)
+    subs = [s for s in subjects_of_class(db, class_id) if s["eval_type"] in ("points", "pass")]
+    studs = class_students(db, class_id)
+    fm = {}
+    for f in db.q("SELECT f.student_id, a.subject_id, f.value FROM final_marks f JOIN assignments a ON a.id=f.assignment_id "
+                  "WHERE a.class_id=? AND f.kind=?", (class_id, kind)):
+        fm[(f["student_id"], f["subject_id"])] = f["value"]
+    # предметы, по которым период не предусмотрен видом аттестации (например, полугодия вместо четвертей)
+    skip = set()
+    asg = class_assignments(db, class_id, graded_only=True)
+    period = db.one("SELECT * FROM periods WHERE year_id=? AND kind=?", (c["year_id"], kind))
+    if kind in [k for k, _ in G.period_kinds("quarters") + G.period_kinds("halves")]:
+        for a in asg:
+            a["year_id"] = c["year_id"]
+            if kind not in [k for k, _ in G.period_kinds(eff_scheme_of(db, a, y))]:
+                skip.add(a["subject_id"])
+    calc_used = 0
+    if use_calc and period and period["start_date"] and kind in [k for k, _ in G.period_kinds("quarters") + G.period_kinds("halves")]:
+        by_subj = {}
+        for a in asg:
+            by_subj.setdefault(a["subject_id"], []).append(a)
+        for s in studs:
+            for sb in subs:
+                if sb["subject_id"] in skip or (s["id"], sb["subject_id"]) in fm or sb["eval_type"] != "points":
+                    continue
+                for a in by_subj.get(sb["subject_id"], []):
+                    grp = set(r["student_id"] for r in db.q("SELECT student_id FROM assignment_students WHERE assignment_id=?", (a["id"],)))
+                    if grp and s["id"] not in grp:
+                        continue
+                    v = _calc_final(db, a, s["id"], period, rl, y)
+                    if v:
+                        fm[(s["id"], sb["subject_id"])] = v
+                        calc_used += 1
+                    break
+    n_sub = len(subs)
+    pts_levels = [code for code, _n, _r in G.LEVELS]
+    mark_rows = []
+    pupils = []
+    for i, s in enumerate(studs):
+        vals = [("" if sb["subject_id"] in skip else fm.get((s["id"], sb["subject_id"]), "")) for sb in subs]
+        pts = [int(v) for v in vals if G.is_point(v)]
+        st = G.stats(vals, rl)
+        avg = (sum(pts) / float(len(pts))) if pts else None
+        rnd = min(pts) if pts else None   # группировка — по самой низкой отметке учащегося за период
+        # выделяющиеся отметки: отличаются от среднего по остальным предметам ученика не меньше чем на порог
+        odd = []
+        if len(pts) >= 3 and deviation:
+            for j, v in enumerate(vals):
+                if not G.is_point(v):
+                    continue
+                others = [int(x) for k, x in enumerate(vals) if k != j and G.is_point(x)]
+                oavg = sum(others) / float(len(others))
+                d = int(v) - oavg
+                if (d <= -deviation) or (dev_dir == "both" and d >= deviation):
+                    odd.append((j, int(v), oavg, d))
+        pupils.append({"s": s, "vals": vals, "pts": pts, "avg": avg, "rnd": rnd, "st": st, "odd": odd})
+        odd_txt = "; ".join("{} {} (при СБ {})".format(subs[j]["short"] or subs[j]["subject"], v, fmt(round(o, 1)))
+                            for j, v, o, d in odd)
+        mark_rows.append([i + 1, fio(s)] + vals + [st["count"], fmt(st["avg"], 2), fmt(st["sou"]), fmt(st["kz"]),
+                                                    (G.level_name(G.level_of(rnd)) if rnd else ""), len(odd) or "", odd_txt])
+    headers = ["№", "Фамилия, имя"] + [sb["short"] or sb["subject"] for sb in subs] + \
+              ["Отметок", "СБ", "СОУ %", "КЗ %", "Уровень", "Выдел.", "Выделяющиеся отметки"]
+    ncol_tail = 7
+    width = len(headers)
+
+    def pad(label, *cells):
+        row = ["", label] + list(cells)
+        return row + [""] * (width - len(row))
+
+    rows = list(mark_rows)
+    rated = [p for p in pupils if p["pts"]]
+    if studs:
+        rows.append({"group": "Показатели по предметам"})
+        for p in range(G.MAX, 0, -1):
+            rows.append(pad("Количество отметок «{}»".format(p),
+                            *[(sum(1 for x in pupils if x["vals"][j] == str(p)) or "") for j in range(n_sub)]))
+        sub_st = [G.stats([x["vals"][j] for x in pupils], rl) for j in range(n_sub)]
+        rows.append(pad("Средний балл (СБ)", *[fmt(t["avg"], 2) for t in sub_st]))
+        rows.append(pad("СОУ, %", *[fmt(t["sou"]) for t in sub_st]))
+        rows.append(pad("Качество знаний, %", *[fmt(t["kz"]) for t in sub_st]))
+        rows.append(pad("Выделяющихся отметок", *[(sum(1 for x in pupils for o in x["odd"] if o[0] == j) or "") for j in range(n_sub)]))
+
+        total = len(studs)
+        n_att = len(rated)
+        pc = lambda n: fmt(round(n * 100.0 / n_att, 1)) if n_att else ""
+        rows.append({"group": "Количественная характеристика класса"})
+        rows.append(pad("Показатель", "Кол-во", "%", "Критерий"))
+        rows.append(pad("Всего детей", total, "", ""))
+        rows.append(pad("Аттестовано (есть отметки)", n_att, "", ""))
+        for title, (a, b), subs_b in _summary_bands():
+            n = sum(1 for p in rated if a <= p["rnd"] <= b)
+            rows.append(pad(title, n, pc(n), _crit(a, b)))
+            for t2, (a2, b2) in subs_b:
+                n2 = sum(1 for p in rated if a2 <= p["rnd"] <= b2)
+                rows.append(pad("    " + t2, n2, pc(n2), _crit(a2, b2)))
+        rows.append({"group": "Уровни учебных достижений"})
+        rows.append(pad("Уровень", "Кол-во", "%", "Баллы"))
+        for code, name, (a, b) in reversed(G.LEVELS):
+            n = sum(1 for p in rated if a <= p["rnd"] <= b)
+            rows.append(pad(name, n, pc(n), _rng(a, b)))
+        allv = [v for p in pupils for v in p["vals"]]
+        t_all = G.stats(allv, rl)
+        rows.append({"group": "Общие показатели класса"})
+        rows.append(pad("СБ класса", fmt(t_all["avg"], 2)))
+        rows.append(pad("СОУ, %", fmt(t_all["sou"])))
+        rows.append(pad("Качество знаний, %", fmt(t_all["kz"])))
+        odd_n = sum(len(p["odd"]) for p in pupils)
+        rows.append({"group": "Выделяющиеся отметки (для анализа)"})
+        rows.append(pad("Всего выделяющихся отметок", odd_n))
+        rows.append(pad("Учащихся с такими отметками", sum(1 for p in pupils if p["odd"])))
+        rows.append(pad("Порог отличия от СБ по остальным предметам", fmt(float(deviation), 1) if deviation else "не учитывается"))
+    foot = ["СБ — средний балл; СОУ — степень обученности; КЗ — качество знаний (доля отметок {}–{}).".format(rl["kz_min_point"], G.MAX),
+            "«Всего на x–{}» — учащиеся, у которых самая низкая отметка за период не ниже x; «из них» — по самой низкой отметке (7, 8, 9–10). Уровень учащегося — тоже по самой низкой отметке.".format(G.MAX)]
+    if deviation:
+        foot.append("Выделяющаяся отметка — отличается от среднего балла учащегося по остальным предметам не менее чем на {}{}.".format(
+            deviation, "" if dev_dir == "both" else " в меньшую сторону"))
+    if calc_used:
+        foot.append("Для {} отметок итоговая за период ещё не выставлена — использована расчётная (по текущим отметкам и выпискам).".format(calc_used))
+    if skip:
+        foot.append("Не учтены предметы с другим видом аттестации: " + ", ".join(
+            sb["short"] or sb["subject"] for sb in subs if sb["subject_id"] in skip) + ".")
+    return {
+        "name": "Сводка " + class_name(c),
+        "title": "Сводная ведомость успеваемости с анализом: {} класс, {}".format(class_name(c), kind_title(db, kind).lower()),
+        "subtitle": "{}\n{} учебный год. Классный руководитель: {}".format(school_name(db), y.get("name", ""), c.get("teacher") or "—"),
+        "headers": headers, "rows": rows,
+        "widths": [4, 26] + [6] * n_sub + [8, 7, 7, 7, 15, 6, 46],
+        "vertical_from": 2, "vertical_to": 2 + n_sub,
+        "footer": foot,
+    }

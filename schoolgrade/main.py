@@ -83,6 +83,7 @@ def init_app(data_dir, verbose=False):
                   (name, SUBJECT_SHORT.get(name, ""), (i + 1) * 10))
     app = api.App(db, data_dir, resource_dir(), verbose)
     api.APP["app"] = app
+    api.R.rules(db)          # включить шкалу оценивания (5/10 баллов) из правил школы
     return app
 
 

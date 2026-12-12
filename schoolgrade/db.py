@@ -10,7 +10,7 @@ import sqlite3
 import threading
 import time
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
@@ -106,8 +106,27 @@ CREATE TABLE IF NOT EXISTS assignments (
     teacher_id INTEGER REFERENCES staff(id) ON DELETE SET NULL,
     group_name TEXT NOT NULL DEFAULT '',
     hours REAL DEFAULT 1, eval_type TEXT NOT NULL DEFAULT 'points',
+    scheme TEXT,
     UNIQUE(class_id, subject_id, group_name)
 );
+
+-- 1.6.2: выписки оценок из санатория, больницы и т. п. (без привязки к дате урока, только период)
+CREATE TABLE IF NOT EXISTS extracts (
+    id INTEGER PRIMARY KEY,
+    student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+    institution TEXT NOT NULL DEFAULT '',
+    date_from TEXT NOT NULL, date_to TEXT NOT NULL,
+    note TEXT DEFAULT '',
+    created_by INTEGER, created_at TEXT
+);
+CREATE TABLE IF NOT EXISTS extract_marks (
+    id INTEGER PRIMARY KEY,
+    extract_id INTEGER NOT NULL REFERENCES extracts(id) ON DELETE CASCADE,
+    assignment_id INTEGER NOT NULL REFERENCES assignments(id) ON DELETE CASCADE,
+    value TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_extract_marks_a ON extract_marks(assignment_id);
+CREATE INDEX IF NOT EXISTS ix_extracts_s ON extracts(student_id);
 
 CREATE TABLE IF NOT EXISTS assignment_students (
     assignment_id INTEGER NOT NULL REFERENCES assignments(id) ON DELETE CASCADE,
@@ -408,6 +427,11 @@ class Database(object):
         if cur < 8:
             # 1.6.1: journal_order создаёт SCHEMA (CREATE IF NOT EXISTS)
             self.conn.execute("UPDATE meta SET value='8' WHERE key='schema'")
+        if cur < 9:
+            # 1.6.2: вид аттестации по предмету + выписки оценок (таблицы создаёт SCHEMA)
+            if not has_col("assignments", "scheme"):
+                self.conn.execute("ALTER TABLE assignments ADD COLUMN scheme TEXT")
+            self.conn.execute("UPDATE meta SET value='9' WHERE key='schema'")
 
     # ------------------------------------------------------------ helpers
     def q(self, sql, args=()):

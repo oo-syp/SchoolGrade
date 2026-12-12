@@ -82,11 +82,21 @@
     });
   }
   function fmtDate(d) { if (!d) return ""; var p = d.split("-"); return p.length === 3 ? p[2] + "." + p[1] + "." + p[0] : d; }
+  // шкала оценивания школы: 10 или 5 баллов (правило grade_scale); уровни берутся с сервера
+  function scaleMax() { return (S.me && S.me.scale) || 10; }
+  function scaleName() { return scaleMax() === 5 ? "5-балльная система" : "10-балльная система"; }
+  function isPointStr(v) { return /^\d{1,2}$/.test(v) && Number(v) >= 1 && Number(v) <= scaleMax(); }
+  function levelOf(n) {
+    var L = (S.me && S.me.levels) || [];
+    for (var i = 0; i < L.length; i++) if (n >= L[i].range[0] && n <= L[i].range[1]) return L[i];
+    return null;
+  }
   function lvClass(v) {
     var n = parseInt(v, 10);
     if (/^н[буn]?$/.test(v) || v === "н/а" || v === "незач.") return "v-n";
     if (!(n >= 1)) return "";
-    return n <= 2 ? "v-low" : n <= 4 ? "v-sat" : n <= 6 ? "v-mid" : n <= 8 ? "v-suf" : "v-high";
+    var L = levelOf(n);
+    return L ? "v-" + L.code : "";
   }
   function sel(options, value, attrs) {
     var s = h("select", attrs || {});
@@ -231,6 +241,81 @@
     clear($app).appendChild(h("div", { class: "login" }, box));
   }
 
+  // ===================================================================== печать документом (1.7)
+  // Печатается не веб-страница, а сформированный документ: белый фон, чёрный текст, без элементов интерфейса.
+  var _appCss = null;
+  async function appCssText() {
+    if (_appCss === null) { try { _appCss = await (await fetch("app.css")).text(); } catch (e) { _appCss = ""; } }
+    return _appCss;
+  }
+  function escHtml(t) { return String(t == null ? "" : t).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); }
+  var printDoc = safe(async function (opts) {
+    opts = opts || {};
+    var root = opts.node || $main;
+    var clone = root.cloneNode(true);
+    // значения полей ввода и списков -> обычный текст
+    var o = root.querySelectorAll("input,select,textarea"), c = clone.querySelectorAll("input,select,textarea");
+    for (var i = 0; i < o.length && i < c.length; i++) {
+      var t = o[i], txt = "";
+      if (t.tagName === "SELECT") txt = t.selectedIndex >= 0 ? t.options[t.selectedIndex].text : "";
+      else if (t.type === "checkbox" || t.type === "radio") txt = t.checked ? "+" : "";
+      else txt = t.value;
+      var sp = document.createElement("span"); sp.textContent = txt; sp.className = "pv";
+      c[i].parentNode.replaceChild(sp, c[i]);
+    }
+    Array.prototype.forEach.call(clone.querySelectorAll(".noprint,.bar,.tabs,.pagehead,.hint,.jmode,button,#toast,.tabbar,.legend,.legend2,.chips"), function (n) { if (n.parentNode) n.parentNode.removeChild(n); });
+    var wide = 0;
+    Array.prototype.forEach.call(clone.querySelectorAll("table"), function (tb) { var r = tb.rows[0]; if (r) wide = Math.max(wide, r.cells.length); });
+    var css = await appCssText();
+    var title = opts.title || document.title;
+    var html = "<!DOCTYPE html><html lang='ru'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>" + escHtml(title) + "</title><style>" + css + "</style><style>" +
+      "@page{size:A4 " + (opts.portrait || wide <= 9 ? "portrait" : "landscape") + ";margin:10mm}" +
+      "html,body{background:#fff!important;color:#000!important}body{font:12px/1.35 Arial,'Segoe UI',sans-serif;margin:0;padding:10px}" +
+      "*{background-image:none!important;box-shadow:none!important;text-shadow:none!important}" +
+      ".print-only{display:block!important;margin-bottom:6px}.print-only h2{margin:0 0 2px;font-size:15px}" +
+      ".card,.tw{background:none!important;border:0!important;padding:0!important;overflow:visible!important;border-radius:0!important}" +
+      "table.t,table.sheet,table.ptp{width:100%;border-collapse:collapse}" +
+      "td,th{color:#000!important;background:transparent!important}table.t th,table.sheet th,table.ptp th{background:#eee!important;color:#000!important;position:static!important}" +
+      "table.t th,table.t td,table.sheet th,table.sheet td,table.ptp th,table.ptp td{border:1px solid #000!important;padding:2px 4px!important}" +
+      ".v-n,.v-low,.v-sat,.v-mid,.v-suf,.v-high,.ok,.bad,.warn,.muted,a{color:#000!important;text-decoration:none!important}" +
+      ".pv{font:inherit;color:#000}th.vert{height:110px}" +
+      ".dochead{display:flex;gap:8px;padding:8px 0 12px;border-bottom:1px solid #000;margin-bottom:10px}.dochead button{font:14px Arial;padding:7px 16px;border:1px solid #000;background:#fff;color:#000;border-radius:6px;cursor:pointer}" +
+      "@media print{.dochead{display:none!important}body{padding:0}}" +
+      "</style></head><body><div class='dochead'><button onclick='window.print()'>Печать / сохранить в PDF</button><button onclick='window.close()'>Закрыть</button></div>" + clone.innerHTML + "</body></html>";
+    var w = window.open("", "_blank");
+    if (w) {
+      w.document.open(); w.document.write(html); w.document.close();
+      setTimeout(function () { try { w.focus(); w.print(); } catch (e) { } }, 500);
+    } else {
+      var f = document.createElement("iframe");
+      f.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0";
+      document.body.appendChild(f);
+      var d = f.contentWindow.document; d.open(); d.write(html); d.close();
+      setTimeout(function () { try { f.contentWindow.focus(); f.contentWindow.print(); } catch (e) { } setTimeout(function () { f.remove(); }, 60000); }, 500);
+    }
+  });
+
+  // ===================================================================== тема оформления (1.7)
+  function themePref() { try { return localStorage.getItem("sg-theme") || "auto"; } catch (e) { return "auto"; } }
+  function applyTheme(t) {
+    var el = document.documentElement;
+    if (t === "light" || t === "dark") el.setAttribute("data-theme", t); else el.removeAttribute("data-theme");
+    try { if (t === "auto") localStorage.removeItem("sg-theme"); else localStorage.setItem("sg-theme", t); } catch (e) { }
+    var dark = t === "dark" || (t === "auto" && window.matchMedia && matchMedia("(prefers-color-scheme: dark)").matches);
+    Array.prototype.forEach.call(document.querySelectorAll("meta[name=theme-color]"), function (m) { m.setAttribute("content", dark ? "#000000" : "#f2f2f7"); m.removeAttribute("media"); });
+  }
+  function themeSwitch() {
+    var cur = themePref(), box = h("div", { class: "themesw", role: "group", "aria-label": "Тема оформления" });
+    [["auto", "Авто", "circle-half-stroke"], ["light", "Светлая", "sun"], ["dark", "Тёмная", "moon"]].forEach(function (x) {
+      box.appendChild(h("button", { type: "button", class: cur === x[0] ? "on" : "", onclick: function () {
+        applyTheme(x[0]); Array.prototype.forEach.call(document.querySelectorAll(".themesw"), function (b) {
+          Array.prototype.forEach.call(b.children, function (c, i) { c.className = ["auto", "light", "dark"][i] === x[0] ? "on" : ""; });
+        });
+      } }, SG.ico(x[2], "mr"), x[1]));
+    });
+    return box;
+  }
+
   // ===================================================================== оболочка
   // [адрес, название, доступ, функция (отключаемая администратором)]
   var NAV_SCHOOL = [
@@ -256,6 +341,7 @@
   function renderShell() {
     var u = S.me.user;
     var nav = h("nav", { class: "nav" });
+    var flat = [], groups = [];
     (deptMode() ? NAV_DEPT : NAV_SCHOOL).forEach(function (g) {
       var items = g[1].filter(function (it) {
         if (it[2] === "admin") return u.can_admin;
@@ -269,24 +355,60 @@
       });
       if (!items.length) return;
       nav.appendChild(h("div", { class: "grp" }, g[0]));
-      items.forEach(function (it) { nav.appendChild(h("a", { href: it[0], "data-r": it[0] }, SG.ico(SG.pageIcon(it[1]) || "circle-info", "nv"), it[1])); });
+      groups.push([g[0], items]);
+      items.forEach(function (it) { flat.push(it); nav.appendChild(h("a", { href: it[0], "data-r": it[0] }, SG.ico(SG.pageIcon(it[1]) || "circle-info", "nv"), it[1])); });
     });
+    // нижняя панель вкладок для телефона: до четырёх главных разделов + «Ещё»
+    var tabbar = h("nav", { class: "tabbar", "aria-label": "Основные разделы" });
+    var want = deptMode() ? ["#/", "#/department"] : ["#/", "#/journal", "#/pulse", "#/sheet", "#/reports"];
+    var shortName = { "#/": "Главная", "#/journal": "Журнал", "#/pulse": "Активность", "#/sheet": "Ведомость", "#/reports": "Отчёты", "#/department": "Свод" };
+    var tabHrefs = want.filter(function (w) { return flat.some(function (it) { return it[0] === w; }); }).slice(0, 4);
+    tabHrefs.forEach(function (w) {
+      var it = flat.filter(function (x) { return x[0] === w; })[0];
+      tabbar.appendChild(h("a", { href: w, "data-r": w }, SG.ico(SG.pageIcon(it[1]) || "circle-info"), h("span", { class: "lb" }, shortName[w] || it[1])));
+    });
+    tabbar.appendChild(h("button", { type: "button", "data-more": "1", onclick: function () { moreSheet(groups, tabHrefs); } }, SG.ico("ellipsis"), h("span", { class: "lb" }, "Ещё")));
     var ysel = sel(S.me.years.map(function (y) { return [y.id, y.name + (y.is_current ? " (текущий)" : "")]; }), S.year && S.year.id,
       { style: { width: "100%", marginTop: "6px", background: "#2b4f8c", color: "#fff", border: "0" } });
     ysel.onchange = function () { S.year = S.me.years.filter(function (y) { return String(y.id) === ysel.value; })[0]; route(); };
     $main = h("main", { class: "main" });
-    clear($app).appendChild(h("div", { class: "shell" },
+    clear($app).appendChild(h("div", { class: "shell" }, tabbar,
       h("aside", { class: "side" },
         h("div", { class: "brand" }, h("img", { src: "icon.svg", alt: "" }), h("div", null, h("b", null, "SchoolGrade"), h("small", null, S.me.school["Наименование"] || "учёт успеваемости"))),
         nav,
         u.can_manage && !deptMode() ? h("div", { style: { padding: "8px 12px" } }, h("button", { class: "danger", style: { width: "100%" }, onclick: emergencyDialog }, SG.ico("bullhorn"), "Экстренное оповещение")) : null,
         h("div", { class: "who" }, h("div", null, u.full_name || u.login), h("div", null, u.role_name),
-          S.me.years.length ? ysel : null,
+          S.me.years.length ? ysel : null, themeSwitch(),
           h("div", { style: { marginTop: "8px" } }, h("a", { href: "#/help", style: { fontWeight: "600" } }, SG.ico("circle-question", "nv"), "Как пользоваться"), h("br"), h("a", { href: "#/password" }, "Сменить пароль"), " · ",
             h("a", { href: "javascript:void 0", onclick: safe(async function () { await POST("/api/logout"); S.me = null; renderLogin(); }) }, "Выход")))),
       $main));
   }
   window.addEventListener("hashchange", function () { if (S.me) route(); });
+  // лист «Ещё»: все разделы, учебный год, тема, выход
+  function moreSheet(groups, tabHrefs) {
+    var u = S.me.user, close;
+    var body = h("div", { class: "more-sheet" });
+    groups.forEach(function (g) {
+      body.appendChild(h("div", { class: "mg" }, g[0]));
+      g[1].forEach(function (it) {
+        body.appendChild(h("a", { class: "mi", href: it[0], onclick: function () { close(); } }, SG.ico(SG.pageIcon(it[1]) || "circle-info"), it[1]));
+      });
+    });
+    if (S.me.years.length) {
+      var ys = sel(S.me.years.map(function (y) { return [y.id, y.name + (y.is_current ? " (текущий)" : "")]; }), S.year && S.year.id);
+      ys.onchange = function () { S.year = S.me.years.filter(function (y) { return String(y.id) === ys.value; })[0]; close(); route(); };
+      body.appendChild(h("div", { class: "mg" }, "Учебный год")); body.appendChild(ys);
+    }
+    body.appendChild(h("div", { class: "mg" }, "Оформление")); body.appendChild(themeSwitch());
+    body.appendChild(h("div", { class: "mg" }, u.full_name || u.login));
+    body.appendChild(h("div", { class: "muted" }, u.role_name));
+    body.appendChild(h("a", { class: "mi", href: "#/password", onclick: function () { close(); } }, SG.ico("key"), "Сменить пароль"));
+    body.appendChild(h("a", { class: "mi", href: "javascript:void 0", onclick: safe(async function () { close(); await POST("/api/logout"); S.me = null; renderLogin(); }) }, SG.ico("right-from-bracket"), "Выход"));
+    close = modal("Разделы", body, []);
+  }
+  if ("serviceWorker" in navigator && window.isSecureContext) {
+    window.addEventListener("load", function () { navigator.serviceWorker.register("sw.js").catch(function () { }); });
+  }
 
   var ROUTES = {};
   function route() {
@@ -296,10 +418,16 @@
     var name = parts[0].split("/")[0];
     var params = {};
     (parts[1] || "").split("&").forEach(function (kv) { if (kv) { var p = kv.split("="); params[decodeURIComponent(p[0])] = decodeURIComponent(p[1] || ""); } });
-    Array.prototype.forEach.call(document.querySelectorAll(".nav a"), function (a) {
+    var onTab = false;
+    Array.prototype.forEach.call(document.querySelectorAll(".nav a,.tabbar a"), function (a) {
       var r = a.getAttribute("data-r");
-      a.className = (r === "#/" + name || (r === "#/" && name === "")) ? "on" : "";
+      var on = (r === "#/" + name || (r === "#/" && name === ""));
+      a.className = on ? "on" : "";
+      if (on && a.parentNode.className === "tabbar") onTab = true;
     });
+    var more = document.querySelector(".tabbar button[data-more]");
+    if (more) more.className = onTab ? "" : "on-more";
+    window.scrollTo(0, 0);
     clear($main);
     S.rid++;
     var fn = ROUTES[name] || ROUTES[""];
@@ -328,7 +456,12 @@
   function yid() { return S.year ? S.year.id : null; }
   function kindsOf(includeFinal) {
     var sc = (S.year && S.year.scheme) || "quarters";
-    var k = sc === "halves" ? [["h1", "1 полугодие"], ["h2", "2 полугодие"]] : [["q1", "1 четверть"], ["q2", "2 четверть"], ["q3", "3 четверть"], ["q4", "4 четверть"]];
+    var Q = [["q1", "1 четверть"], ["q2", "2 четверть"], ["q3", "3 четверть"], ["q4", "4 четверть"]], Hh = [["h1", "1 полугодие"], ["h2", "2 полугодие"]];
+    var k = sc === "halves" ? Hh : Q;
+    // у отдельных предметов может быть другой вид аттестации — тогда в списке есть и четверти, и полугодия
+    var has = function (kind) { return (S._periods || []).some(function (p) { return p.kind === kind; }); };
+    if (sc === "halves" && has("q1")) k = Hh.concat(Q);
+    if (sc !== "halves" && has("h1")) k = Q.concat(Hh);
     if (includeFinal) k = k.concat([["year", "Годовая"], ["exam", "Экзамен"], ["final", "Итоговая"]]);
     return k;
   }
@@ -415,7 +548,7 @@
       }
     } catch (e) { /* период не задан — пропустить */ }
     var lg = h("div", { class: "card legend" }, h("b", null, "Уровни результатов учебной деятельности: "),
-      [["lv-low", "низкий 1–2"], ["lv-sat", "удовлетворительный 3–4"], ["lv-mid", "средний 5–6"], ["lv-suf", "достаточный 7–8"], ["lv-high", "высокий 9–10"]].map(function (x) {
+      S.me.levels.map(function (l) { return ["lv-" + l.code, l.name.toLowerCase() + " " + (l.range[0] === l.range[1] ? l.range[0] : l.range[0] + "–" + l.range[1])]; }).map(function (x) {
         return h("span", null, h("i", { class: x[0] }), x[1]);
       }), h("div", { class: "hint" }, "Специальные отметки: зач. — зачтено, незач. — не зачтено, осв. — освобождён, н/а — не аттестован, н/и — не изучал; в журнале «н» — отсутствовал. Поведение: прим., уд., неуд."));
     $main.appendChild(lg);
@@ -432,7 +565,7 @@
     if (tab === "progress") {
       var bar0 = h("div", { class: "bar noprint" }, h("span", { class: "sp" }),
         h("button", { onclick: function () { download("/api/reports/ktp_progress", { year_id: yid(), format: "xlsx" }); } }, "Excel"),
-        h("button", { onclick: function () { window.print(); } }, "Печать"));
+        h("button", { onclick: function () { printDoc(); } }, SG.ico("print", "mr"), "Печать"));
       $main.appendChild(bar0);
       $main.appendChild(reportTable(await GET("/api/reports/ktp_progress", { year_id: yid() })));
       return;
@@ -670,7 +803,7 @@
     var ctrl = h("div", { class: "card noprint" });
     var area = h("div", { class: "rcards-wrap" });
     $main.appendChild(h("div", { class: "bar noprint" }, cs, h("span", { class: "sp" }),
-      h("button", { class: "pri", onclick: function () { window.print(); } }, "Печать")));
+      h("button", { class: "pri", onclick: function () { printDoc(); } }, SG.ico("print", "mr"), "Печать")));
     $main.appendChild(ctrl); $main.appendChild(area);
     var data = null, chosenKinds = null, chosenStudents = null;
     var msg = h("textarea", { rows: 2, style: { width: "100%" }, placeholder: "Например: Родительское собрание состоится 20 ноября в 18:00 в кабинете 12." });
@@ -786,7 +919,7 @@
     ks.onchange = load; cs.onchange = load;
     $main.appendChild(h("div", { class: "bar noprint" }, ks, cs, h("span", { class: "sp" }),
       h("button", { onclick: function () { download("/api/reports/accumulation", Object.assign(args(), { format: "xlsx" })); } }, "Excel"),
-      h("button", { onclick: function () { window.print(); } }, "Печать")));
+      h("button", { onclick: function () { printDoc(); } }, SG.ico("print", "mr"), "Печать")));
     $main.appendChild(area);
     load();
   };
@@ -853,6 +986,10 @@
       if (params.aid && asg.some(function (a) { return String(a.id) === String(params.aid); })) {
         var jarea = h("div"); area.appendChild(jarea);
         var J = await GET("/api/journal/" + params.aid, { period: ps.value });
+        if (J.periods && J.periods.length) {   // у предмета может быть свой вид аттестации (полугодия вместо четвертей)
+          clear(ps); J.periods.forEach(function (p) { ps.appendChild(h("option", { value: p.kind }, p.name)); });
+          ps.value = J.period ? J.period.kind : J.periods[0].kind; params.period = ps.value;
+        }
         renderJournal(jarea, J, load);
       }
     });
@@ -868,12 +1005,13 @@
     var monthMode = !!J.month;
     var info = h("div", { class: "bar" },
       h("b", null, (J.multi_class ? a.class_name : a.class_name + " класс") + " · " + a.subject + (a.group_name ? " (" + a.group_name + ")" : "")),
-      h("span", { class: "muted" }, "учитель: " + (a.teacher || "—") + " · " + a.hours + " ч/нед · " + ({ points: "10-балльная система", pass: "зачётная система", none: "без отметок" }[a.eval_type] || "")),
+      h("span", { class: "muted" }, "учитель: " + (a.teacher || "—") + " · " + a.hours + " ч/нед · " + ({ points: scaleName(), pass: "зачётная система", none: "без отметок" }[a.eval_type] || "")),
       J.period ? h("span", { class: "pill" }, J.period.name + ": " + fmtDate(J.period.start_date) + " – " + fmtDate(J.period.end_date)) : null,
       J.locked ? h("span", { class: "pill bad" }, "период закрыт") : null,
       subOnly ? h("span", { class: "pill warn" }, "замена: " + subD.map(fmtDate).join(", ")) : null,
       h("span", { class: "sp" }),
       edit || subOnly ? h("button", { class: "pri", onclick: function () { lessonDialog(a.id, null, reload, subOnly ? subD : null); } }, "+ Урок") : null,
+      !monthMode && J.period && a.eval_type === "points" && (edit || J.can_edit) ? h("button", { title: "Выписка оценок из санатория, больницы и т. п. (по периоду, без привязки к дате урока)", onclick: function () { extractDialog(J, null, reload); } }, SG.ico("file-medical", "mr"), "Выписка оценок") : null,
       J.can_order ? h("button", { title: "Изменить порядок учащихся в этом журнале", onclick: function () { orderDialog(J, reload); } }, SG.ico("up-down", "mr"), "Порядок учащихся") : null,
       h("button", { title: "Печать страниц журнала по форме", onclick: function () { printJournal(J); } }, "Печать"),
       edit && a.eval_type === "points" ? h("button", { title: "Записать отметки из файла программы SchoolTest", onclick: safe(function () { return schoolTestMarks(a, reload); }) }, "Отметки SchoolTest") : null,
@@ -890,7 +1028,74 @@
     function drawBody() {
       clear(body);
       if (curTab === "plan") renderPlan(body, J, reload, { edit: edit, subOnly: subOnly, subD: subD, canLesson: canLesson });
-      else renderStudents(body);
+      else { renderStudentsView(body); renderExtracts(body); }
+    }
+    var narrow = function () { return window.matchMedia && matchMedia("(max-width:820px)").matches; };
+    function jmodePref() { try { return localStorage.getItem("sg-jmode") || "table"; } catch (e) { return "table"; } }
+    var cardSid = null;
+    function renderStudentsView(box) {
+      var mode = narrow() ? jmodePref() : "table";
+      var sw = h("div", { class: "jmode noprint" });
+      [["table", "Таблица", "table-list"], ["card", "Ученик", "user"]].forEach(function (m) {
+        sw.appendChild(h("button", { type: "button", class: mode === m[0] ? "on" : "", onclick: function () { try { localStorage.setItem("sg-jmode", m[0]); } catch (e) { } drawBody(); } }, SG.ico(m[2], "mr"), m[1]));
+      });
+      box.appendChild(sw);
+      var inner = h("div"); box.appendChild(inner);
+      if (mode === "card") renderCard(inner); else renderStudents(inner);
+    }
+    // карточка ученика: удобный ввод отметок пальцем на узком экране
+    function renderCard(box) {
+      var studs = J.students;
+      if (!studs.length) { box.appendChild(h("div", { class: "card muted" }, "В классе (группе) нет учащихся.")); return; }
+      if (!cardSid || !studs.some(function (s) { return s.id === cardSid; })) cardSid = studs[0].id;
+      var idx = function () { return studs.map(function (s) { return s.id; }).indexOf(cardSid); };
+      var pick = sel(studs.map(function (s, i) { return [s.id, (i + 1) + ". " + s.name]; }), cardSid);
+      var go = function (d) { var i = idx() + d; if (i < 0 || i >= studs.length) return; cardSid = studs[i].id; drawBody(); };
+      pick.onchange = function () { cardSid = Number(pick.value); drawBody(); };
+      var s = studs[idx()];
+      var lessons = J.lessons.slice().reverse();
+      var sum = h("div", { class: "sumline" });
+      var calc = function () {
+        var vals = J.lessons.map(function (l) { return J.marks[l.id + "_" + s.id]; }).filter(Boolean).concat((J.extracts || {})[s.id] || []);
+        var pts = vals.filter(function (v) { return /^\d+$/.test(v); }).map(Number);
+        var avg = pts.length ? (pts.reduce(function (x, y) { return x + y; }, 0) / pts.length) : null;
+        clear(sum);
+        sum.appendChild(h("span", null, "Отметок: " + pts.length));
+        sum.appendChild(h("span", null, "Средний балл: " + (avg === null ? "—" : avg.toFixed(2).replace(".", ","))));
+        sum.appendChild(h("span", null, "Пропусков: " + (vals.filter(function (v) { return /^н/.test(v); }).length || 0)));
+      };
+      var rows = lessons.map(function (l) {
+        var key = l.id + "_" + s.id, v = J.marks[key] || "";
+        var inp = h("input", { value: v, class: lvClass(v), disabled: !canLesson(l) || !!s.left, maxlength: 6, inputmode: "text", "aria-label": "Отметка " + fmtDate(l.date) });
+        inp.addEventListener("focus", function () { inp.select(); });
+        inp.addEventListener("change", safe(async function () {
+          inp.classList.add("saving");
+          try {
+            var r = await POST("/api/marks", { items: [{ lesson_id: l.id, student_id: s.id, value: inp.value }] });
+            var nv = r.saved[0].value; inp.value = nv; if (nv) J.marks[key] = nv; else delete J.marks[key];
+            inp.className = lvClass(nv); calc();
+          } catch (e) { inp.value = J.marks[key] || ""; inp.className = lvClass(inp.value); throw e; }
+        }));
+        return h("div", { class: "row" }, h("div", { class: "dt" }, h("b", null, fmtDate(l.date) + (l.num > 1 ? " (" + l.num + ")" : "")), h("small", null, (l.topic || "—") + (l.work_type ? " · " + l.work_type : ""))), inp);
+      });
+      calc();
+      box.appendChild(h("div", { class: "card scard" },
+        h("div", { class: "who" }, h("button", { type: "button", "aria-label": "Предыдущий", disabled: idx() === 0, onclick: function () { go(-1); } }, SG.ico("angle-left")), pick,
+          h("button", { type: "button", "aria-label": "Следующий", disabled: idx() === studs.length - 1, onclick: function () { go(1); } }, SG.ico("angle-right"))),
+        s.left ? h("div", { class: "muted" }, "Учащийся выбыл — ввод отметок недоступен.") : null, sum,
+        rows.length ? rows : h("div", { class: "muted" }, "В этом периоде ещё нет уроков.")));
+    }
+    function renderExtracts(box) {
+      var list = J.extract_list || [];
+      if (!list.length) return;
+      var nm = {}; J.students.forEach(function (s) { nm[s.id] = s.name; });
+      box.appendChild(h("div", { class: "card" }, h("h3", { style: { marginTop: 0 } }, SG.ico("file-medical", "mr"), "Выписки оценок за период (учитываются при выставлении отметки за период)"),
+        h("div", { class: "tw" }, h("table", { class: "t" }, h("thead", null, h("tr", null, ["Учащийся", "Учреждение", "Период выписки", "Отметки по предмету", ""].map(function (x) { return h("th", null, x); }))),
+          h("tbody", null, list.map(function (e) {
+            return h("tr", null, h("td", null, nm[e.student_id] || ""), h("td", null, e.institution), h("td", null, fmtDate(e.date_from) + " – " + fmtDate(e.date_to)),
+              h("td", null, e.values.join("  ")),
+              h("td", { class: "act" }, J.can_edit ? h("button", { class: "sm", title: "Изменить выписку", "aria-label": "Изменить", onclick: function () { extractDialog(J, e, reload); } }, SG.ico("pen")) : null));
+          }))))));
     }
     area.appendChild(tabBox); area.appendChild(body);
     drawTabs(); drawBody();
@@ -912,7 +1117,7 @@
       var cells = [];
       var sumCells = { cnt: h("td", { class: "sum" }), avg: h("td", { class: "sum" }), abs: h("td", { class: "sum" }), sug: h("td", { class: "sum" }) };
       var recalc = function () {
-        var vals = lessons.map(function (l) { return J.marks[l.id + "_" + s.id]; }).filter(Boolean);
+        var vals = lessons.map(function (l) { return J.marks[l.id + "_" + s.id]; }).filter(Boolean).concat((J.extracts || {})[s.id] || []);
         var pts = vals.filter(function (v) { return /^\d+$/.test(v); }).map(Number);
         sumCells.cnt.textContent = pts.length || "";
         var avg = pts.length ? pts.reduce(function (x, y) { return x + y; }, 0) / pts.length : null;
@@ -953,7 +1158,7 @@
         monthMode ? null : sumCells.cnt, monthMode ? null : sumCells.avg, sumCells.abs, monthMode ? null : sumCells.sug, monthMode ? null : h("td", { class: "fin c" }, finInp)));
     });
     area.appendChild(h("div", { class: "tw", style: { maxHeight: "70vh" } }, h("table", { class: "jr" }, h("thead", null, tr), h("tbody", null, rows))));
-    area.appendChild(h("div", { class: "hint" }, "Ввод: 1–10, н (отсутствовал), зач, незач, осв. Причина пропуска: нб — по болезни, ну — по уважительной, нн — без уважительной (классный руководитель может указать причину за весь день). Перемещение — стрелки, Enter — вниз. Щелчок по дате — тема урока, д/з, вид работы. ",
+    area.appendChild(h("div", { class: "hint" }, "Ввод: 1–" + scaleMax() + ", н (отсутствовал), зач, незач, осв. Причина пропуска: нб — по болезни, ну — по уважительной, нн — без уважительной (классный руководитель может указать причину за весь день). Перемещение — стрелки, Enter — вниз. Щелчок по дате — тема урока, д/з, вид работы. ",
       "«Расч.» — предварительная отметка за период (среднее арифметическое, математическое округление; минимум отметок — " + S.me.rules.min_marks_quarter + ", при 1 ч/нед — " + S.me.rules.min_marks_quarter_1h + ")."));
     if (!lessons.length) area.appendChild(h("div", { class: "card muted", style: { marginTop: "10px" } }, monthMode ? "В этом месяце ещё нет занятий. Нажмите «+ Урок»." : "В этом периоде ещё нет уроков. Нажмите «+ Урок»."));
     }
@@ -976,6 +1181,41 @@
       { text: "Сохранить порядок", cls: "pri", fn: async function () { await PUT("/api/assignments/" + aid + "/order", { student_ids: list.map(function (x) { return x.id; }) }); toast("Порядок сохранён"); reload(); } },
       { text: "По алфавиту (ФИО)", fn: async function () { if (!confirmBox("Сбросить ручной порядок и расставить учащихся по алфавиту?")) return false; await DEL("/api/assignments/" + aid + "/order"); toast("Список отсортирован по ФИО"); reload(); } }]);
   }
+  // выписка оценок из санатория/больницы: учреждение, период и отметки по предметам (несколько отметок через пробел)
+  var extractDialog = safe(async function (J, e, reload) {
+    var a = J.assignment;
+    var asg = (await GET("/api/assignments", { class_id: a.class_id })).filter(function (x) { return x.eval_type === "points" && (!x.category || x.category === "subject"); });
+    var cur = null;
+    if (e) cur = (await GET("/api/students/" + e.student_id + "/extracts")).items.filter(function (x) { return x.id === e.id; })[0];
+    var have = {}; if (cur) cur.subjects.forEach(function (s) { have[s.assignment_id] = s.values.join(" "); });
+    var stud = sel(J.students.filter(function (s) { return !s.left; }).map(function (s) { return [s.id, s.name]; }), e ? e.student_id : "");
+    if (e) stud.disabled = true;
+    var inst = h("input", { value: e ? e.institution : "", placeholder: "Санаторий, больница, лагерь…" });
+    var p = J.period || {};
+    var df = h("input", { type: "date", value: e ? e.date_from : (p.start_date || "") }), dt = h("input", { type: "date", value: e ? e.date_to : (p.start_date || "") });
+    var note = h("input", { value: cur ? cur.note : "", placeholder: "Номер справки, примечание (необязательно)" });
+    var inputs = asg.map(function (x) {
+      return h("input", { value: have[x.id] !== undefined ? have[x.id] : "", placeholder: "напр. 6 6 5", "data-aid": x.id, style: { width: "130px" } });
+    });
+    var rows = asg.map(function (x, i) { return h("tr", null, h("td", null, x.subject + (x.group_name ? " (" + x.group_name + ")" : "")), h("td", null, inputs[i])); });
+    var collect = function () {
+      return { student_id: Number(stud.value), institution: inst.value, date_from: df.value, date_to: dt.value, note: note.value,
+        marks: inputs.map(function (i) { return { assignment_id: Number(i.getAttribute("data-aid")), values: i.value }; }).filter(function (m) { return m.values.trim(); }) };
+    };
+    var btns = [{ text: "Сохранить", cls: "pri", fn: async function () {
+      var d = collect();
+      if (e) await PUT("/api/extracts/" + e.id, d); else await POST("/api/extracts", d);
+      toast("Выписка сохранена"); reload();
+    } }];
+    if (e) btns.push({ text: "Удалить", cls: "danger", fn: async function () {
+      if (!confirmBox("Удалить выписку оценок?")) return false;
+      await DEL("/api/extracts/" + e.id); toast("Выписка удалена"); reload();
+    } });
+    modal(e ? "Выписка оценок" : "Добавить выписку оценок", h("div", null,
+      h("div", { class: "hint", style: { marginBottom: "8px" } }, "Оценки из санатория, больницы и т. п. вносятся без даты — только с периодом. Они учитываются при выставлении отметки за период, в который попадает дата «по». По одному предмету можно указать несколько отметок через пробел."),
+      h("div", { class: "form" }, field("Учащийся", stud), field("Учреждение", inst), field("Период: с", df), field("по", dt), field("Примечание", note)),
+      h("h3", null, "Отметки по предметам"), h("div", { class: "tw" }, h("table", { class: "t" }, h("thead", null, h("tr", null, h("th", null, "Предмет"), h("th", null, "Отметки"))), h("tbody", null, rows)))), btns);
+  });
   function fmtShort(d) { var p = d.split("-"); return p[2] + "." + p[1] + "." + p[0]; }
   function renderPlan(area, J, reload, o) {
     var a = J.assignment, lessons = J.lessons.slice().sort(function (x, y) { return x.date < y.date ? -1 : x.date > y.date ? 1 : (x.num || 0) - (y.num || 0); });
@@ -1044,14 +1284,12 @@
   }
 
   // ===================================================================== ведомость класса (ввод отметок за период)
-  var SOU_W = { 10: 100, 9: 96, 8: 90, 7: 74, 6: 55, 5: 45, 4: 40, 3: 32, 2: 20, 1: 12 };
-  var LEVEL_NAMES = [[2, "Низкий"], [4, "Удовлетворительный"], [6, "Средний"], [8, "Достаточный"], [10, "Высокий"]];
   function calcStats(vals) {
-    var pts = vals.filter(function (v) { return /^(10|[1-9])$/.test(v); }).map(Number);
+    var pts = vals.filter(isPointStr).map(Number);
     if (!pts.length) return { n: 0, avg: "", kz: "", sou: "", level: "" };
-    var sum = 0, good = 0, sou = 0, mn = 10;
-    pts.forEach(function (p) { sum += p; if (p >= S.me.rules.kz_min_point) good++; sou += SOU_W[p]; if (p < mn) mn = p; });
-    var lv = LEVEL_NAMES.filter(function (x) { return mn <= x[0]; })[0][1];
+    var sum = 0, good = 0, sou = 0, mn = scaleMax(), W = S.me.sou_weights || {};
+    pts.forEach(function (p) { sum += p; if (p >= S.me.rules.kz_min_point) good++; sou += (W[p] || 0); if (p < mn) mn = p; });
+    var lv = (levelOf(mn) || { name: "" }).name;
     var f = function (x, d) { return x.toFixed(d).replace(".", ","); };
     return { n: pts.length, avg: f(sum / pts.length, 2), kz: f(good * 100 / pts.length, 1), sou: f(sou / pts.length, 1), level: lv };
   }
@@ -1081,7 +1319,7 @@
     var area = h("div");
     var bar = h("div", { class: "bar noprint" }, cs, ks, h("span", { class: "sp" }),
       h("button", { onclick: function () { download("/api/reports/class_sheet", { class_id: cs.value, kind: ks.value, format: "xlsx" }); } }, "Excel"),
-      h("button", { onclick: function () { window.print(); } }, "Печать"));
+      h("button", { onclick: function () { printDoc(); } }, SG.ico("print", "mr"), "Печать"));
     $main.appendChild(bar); $main.appendChild(area);
     if (!classes.length) { area.appendChild(h("div", { class: "card muted" }, "Нет доступных классов.")); return; }
     var load = safe(async function () {
@@ -1127,6 +1365,7 @@
         var aid = D.cellaid[key];
         var cur = D.cells[key] ? D.cells[key].value : "";
         if (!aid) return h("td", { class: "n muted", title: "Учащийся не входит в группу по предмету" }, "—");
+        if (sb.kinds && sb.kinds.indexOf(D.kind) < 0) { grid[ri][j] = null; return h("td", { class: "n muted", title: "По предмету «" + sb.name + "» другой вид аттестации" }, "—"); }
         if (!editableSet[aid] || D.locked) { grid[ri][j] = null; return h("td", { class: "n " + lvClass(cur) }, cur); }
         var inp = h("input", { value: cur, class: lvClass(cur), maxlength: 6, title: sb.name });
         inp.addEventListener("focus", function () { inp.select(); });
@@ -1162,7 +1401,7 @@
     subs.forEach(function (_, j) { recalcCol(j); });
     var foot = h("tr", { class: "total" }, h("td"), h("td", null, "Средний балл"), avgCells, D.has_behavior ? h("td") : null, h("td"), h("td"), h("td"), h("td"));
     area.appendChild(h("div", { class: "tw" }, h("table", { class: "t sheet" }, h("thead", null, thr), h("tbody", null, rows, foot))));
-    area.appendChild(h("div", { class: "hint noprint" }, "Ввод: 1–10, зач., незач., осв., н/а, н/и (можно коротко: зач, незач, осв, на, ни). Перемещение — стрелки, Enter — вниз. ",
+    area.appendChild(h("div", { class: "hint noprint" }, "Ввод: 1–" + scaleMax() + ", зач., незач., осв., н/а, н/и (можно коротко: зач, незач, осв, на, ни). Перемещение — стрелки, Enter — вниз. ",
       "Заполнять можно столбцы своих предметов; классный руководитель — все предметы своего класса и поведение. Серые столбцы — только просмотр. ",
       "Отметку «н/а по уважительной причине» отмечайте флажком в разделе «Отметки по предмету»."));
   }
@@ -1270,7 +1509,8 @@
     ["levels_parallel", "Успеваемость по параллелям по уровням (за период или за все периоды)", "levels"],
     ["school_subjects", "Аналитическая информация по предметам (вся школа)", "all"],
     ["parallel", "Аналитика по предметам в параллели", "grade"],
-    ["lists", "Списки: на 9–10, 7–10, резерв, низкий уровень, н/а", "all"],
+    ["class_summary", "Сводная ведомость успеваемости с анализом (отметки по предметам, показатели, выделяющиеся отметки)", "summary"],
+    ["lists", "Списки по уровням (высокий, достаточный, резерв, низкий, н/а)", "all"],
     ["teacher", "Отчёт учителя", "teacher"],
     ["clubs", "Посещаемость факультативов и объединений по интересам", "category"],
   ];
@@ -1315,7 +1555,7 @@
         clear(area).appendChild(reportTable(await GET("/api/reports/builder", a)));
       }) }, SG.ico("chart-pie", "mr"), "Сформировать"),
       h("button", { onclick: function () { var a = args(); if (!a.classes && !a.grades) { toast("Выберите классы или параллели"); return; } a.format = "xlsx"; download("/api/reports/builder", a); } }, "Excel"),
-      h("button", { onclick: function () { window.print(); } }, "Печать")));
+      h("button", { onclick: function () { printDoc(); } }, SG.ico("print", "mr"), "Печать")));
   }
   ROUTES.reports = async function (params) {
     head("Отчёты и аналитика", "Все отчёты можно распечатать или выгрузить в Excel");
@@ -1335,7 +1575,7 @@
       var def = REPORTS.filter(function (r) { return r[0] === type.value; })[0];
       var need = def[2];
       if (need === "builder") { await builderUI(pbar, area, classes, params); return; }
-      if (/class/.test(need) || need === "student") {
+      if (/class/.test(need) || need === "student" || need === "summary") {
         ctrls.class_id = sel(classes.map(function (c) { return [c.id, c.name + " класс"]; }), params.class_id || (u.own_classes[0] || (classes[0] && classes[0].id)));
         pbar.appendChild(ctrls.class_id);
       }
@@ -1371,6 +1611,13 @@
         pbar.appendChild(ctrls.category);
       }
       if (["class", "all", "grade", "teacher"].indexOf(need) >= 0) { ctrls.kind = sel(kindsOf(true), params.kind || curKind()); pbar.appendChild(ctrls.kind); }
+      if (need === "summary") {
+        ctrls.kind = sel(kindsOf(true), params.kind || curKind()); pbar.appendChild(ctrls.kind);
+        ctrls.deviation = sel([["1", "отличие от СБ ≥ 1"], ["2", "отличие от СБ ≥ 2"], ["3", "отличие от СБ ≥ 3"], ["0", "не выделять"]], params.deviation || "2");
+        ctrls.dir = sel([["both", "ниже и выше"], ["low", "только ниже"]], params.dir || "both");
+        ctrls.calc = sel([["1", "расчётная, если итоговой нет"], ["0", "только выставленные"]], params.calc || "1");
+        pbar.appendChild(ctrls.deviation); pbar.appendChild(ctrls.dir); pbar.appendChild(ctrls.calc);
+      }
       if (need === "levels") { ctrls.kind = sel(kindsOf(true).concat([["all", "Все периоды (сводно)"]]), params.kind || "all"); pbar.appendChild(ctrls.kind); }
       var args = function () { var o = { year_id: yid() }; for (var k in ctrls) o[k] = ctrls[k].value; return o; };
       pbar.appendChild(h("button", { class: "pri", onclick: safe(async function () {
@@ -1378,7 +1625,7 @@
         clear(area).appendChild(reportTable(await GET("/api/reports/" + type.value, a)));
       }) }, "Сформировать"));
       pbar.appendChild(h("button", { onclick: function () { download("/api/reports/" + type.value, Object.assign(args(), { format: "xlsx" })); } }, "Excel"));
-      pbar.appendChild(h("button", { onclick: function () { window.print(); } }, "Печать"));
+      pbar.appendChild(h("button", { onclick: function () { printDoc(); } }, SG.ico("print", "mr"), "Печать"));
       await Promise.all(waits);
     };
     type.onchange = function () { params = { type: type.value }; build(); };
@@ -1518,11 +1765,11 @@
       var bar2 = h("div", { class: "bar" });
       if (u.can_manage) bar2.appendChild(h("button", { class: "pri", onclick: function () {
         var box = h("div", { style: { columns: "2" } }, subjects.filter(function (s) { return s.active; }).map(function (s) { return h("label", { style: { display: "block" } }, h("input", { type: "checkbox", value: s.id }), " " + s.name); }));
-        var t = sel(staffOpts, ""), hr = h("input", { type: "number", value: 1, step: 0.5, style: { width: "80px" } }), ev = sel([["points", "10 баллов"], ["pass", "зачёт"], ["none", "без отметок"]], "points"), gr = h("input", { placeholder: "напр. 1 подгруппа" });
-        modal("Добавить предметы в " + c.name + " класс", h("div", null, h("div", { class: "form" }, field("Учитель", t), field("Часов в неделю", hr), field("Система оценивания", ev), field("Группа (подгруппа)", gr)), h("h3", null, "Предметы"), box),
+        var t = sel(staffOpts, ""), hr = h("input", { type: "number", value: 1, step: 0.5, style: { width: "80px" } }), ev = sel([["points", scaleMax() + " баллов"], ["pass", "зачёт"], ["none", "без отметок"]], "points"), gr = h("input", { placeholder: "напр. 1 подгруппа" }), sc = sel([["", "как в учебном году"], ["quarters", "по четвертям"], ["halves", "по полугодиям"]], "");
+        modal("Добавить предметы в " + c.name + " класс", h("div", null, h("div", { class: "form" }, field("Учитель", t), field("Часов в неделю", hr), field("Система оценивания", ev), field("Аттестация", sc), field("Группа (подгруппа)", gr)), h("h3", null, "Предметы"), box),
           [{ text: "Добавить", cls: "pri", fn: async function () {
             var ids = Array.prototype.map.call(box.querySelectorAll("input:checked"), function (i) { return i.value; });
-            var r = await POST("/api/assignments", { class_id: c.id, subject_ids: ids, teacher_id: t.value, hours: hr.value, eval_type: ev.value, group_name: gr.value });
+            var r = await POST("/api/assignments", { class_id: c.id, subject_ids: ids, teacher_id: t.value, hours: hr.value, eval_type: ev.value, group_name: gr.value, scheme: sc.value });
             toast("Добавлено: " + r.added); route();
           } }]);
       } }, "+ Предметы"));
@@ -1531,17 +1778,17 @@
         var r = await POST("/api/classes/" + c.id + "/autoload", {}); toast("Добавлено предметов: " + r.added); route();
       }) }, "Предметы типового плана"));
       area.appendChild(bar2);
-      var evName = { points: "10 баллов", pass: "зачёт", none: "без отметок", attend: "посещение" };
+      var evName = { points: scaleMax() + " баллов", pass: "зачёт", none: "без отметок", attend: "посещение" };
       var rows2 = asg.map(function (a) {
         return h("tr", null, h("td", null, a.subject + (a.category && a.category !== "subject" ? " [" + (a.category === "fz" ? "ФЗ" : "ОпИ") + "]" : "")), h("td", null, a.group_name || ""), h("td", null, a.teacher || "—"), h("td", { class: "n" }, a.hours),
-          h("td", null, evName[a.eval_type] || a.eval_type), h("td", { class: "n" }, a.n_sub ? a.n_sub + " уч-ся" : "весь класс"),
+          h("td", null, (evName[a.eval_type] || a.eval_type) + (a.scheme ? " · " + (a.scheme === "halves" ? "полугодия" : "четверти") : "")), h("td", { class: "n" }, a.n_sub ? a.n_sub + " уч-ся" : "весь класс"),
           h("td", null, journalOn() ? h("a", { href: "#/journal?aid=" + a.id }, "журнал") : h("a", { href: "#/finals?aid=" + a.id }, "отметки"), " ", u.can_manage ? h("button", { class: "sm", onclick: function () { asgDialog(a); } }, "изменить") : null, " ", u.can_manage && !a.n_sub && a.category === "subject" ? h("button", { class: "sm", title: "Разделить предмет на подгруппы (английский, труд, информатика…)", onclick: function () { splitDialog(a); } }, "на подгруппы") : null));
       });
       area.appendChild(h("div", { class: "tw" }, h("table", { class: "t" }, h("thead", null, h("tr", null, ["Предмет", "Группа", "Учитель", "Ч/нед", "Оценивание", "Состав", ""].map(function (x) { return h("th", null, x); }))), h("tbody", null, rows2))));
       var asgDialog = safe(async function (a) {
         var studs = await GET("/api/classes/" + c.id + "/students");
         var mine = {}; (a.student_ids || []).forEach(function (i) { mine[i] = true; });
-        var t = sel(staffOpts, a.teacher_id), hr = h("input", { type: "number", value: a.hours, step: 0.5 }), ev = sel([["points", "10 баллов"], ["pass", "зачёт"], ["none", "без отметок"]], a.eval_type), gr = h("input", { value: a.group_name || "" });
+        var t = sel(staffOpts, a.teacher_id), hr = h("input", { type: "number", value: a.hours, step: 0.5 }), ev = sel([["points", scaleMax() + " баллов"], ["pass", "зачёт"], ["none", "без отметок"]], a.eval_type), gr = h("input", { value: a.group_name || "" }), sc = sel([["", "как в учебном году"], ["quarters", "по четвертям"], ["halves", "по полугодиям"]], a.scheme || "");
         var cnt = h("span", { class: "muted" });
         var boxes = studs.map(function (s) { return h("input", { type: "checkbox", value: s.id, checked: !!mine[s.id] }); });
         var upd = function () { var n = boxes.filter(function (b) { return b.checked; }).length; cnt.textContent = n ? "Отмечено: " + n + " из " + studs.length : "Не отмечено никого — предмет ведётся для всего класса"; };
@@ -1561,11 +1808,11 @@
           h("button", { type: "button", onclick: function () { setAll(function (s) { return s.gender === "м"; }); } }, "Мальчики"),
           h("button", { type: "button", onclick: function () { setAll(function (s) { return s.gender === "ж"; }); } }, "Девочки"), from, cnt);
         upd();
-        modal(c.name + " · " + a.subject, h("div", null, h("div", { class: "form" }, field("Учитель", t), field("Часов в неделю", hr), field("Система оценивания", ev), field("Группа (подгруппа)", gr)),
+        modal(c.name + " · " + a.subject, h("div", null, h("div", { class: "form" }, field("Учитель", t), field("Часов в неделю", hr), field("Система оценивания", ev), field("Аттестация", sc), field("Группа (подгруппа)", gr)),
           h("h3", null, "Состав группы (если не отмечено никого — весь класс)"), tools, box),
           [{ text: "Сохранить", cls: "pri", fn: async function () {
             var ids = boxes.filter(function (b) { return b.checked; }).map(function (b) { return b.value; });
-            await PUT("/api/assignments/" + a.id, { teacher_id: t.value, hours: hr.value, eval_type: ev.value, group_name: gr.value, student_ids: (ids.length || a.n_sub) ? ids : undefined }); route();
+            await PUT("/api/assignments/" + a.id, { teacher_id: t.value, hours: hr.value, eval_type: ev.value, scheme: sc.value, group_name: gr.value, student_ids: (ids.length || a.n_sub) ? ids : undefined }); route();
           } }, { text: "Удалить", cls: "danger", fn: async function () {
             try { await DEL("/api/assignments/" + a.id); }
             catch (e) { if (e.status === 409 && confirmBox(e.message + " Удалить всё равно?")) await api("DELETE", "/api/assignments/" + a.id + "?force=1"); else throw e; }
@@ -1769,7 +2016,7 @@
     var catOpts = Object.keys(CAT_NAME()).map(function (k) { return [k, CAT_NAME()[k]]; });
     var FORM = [{ k: "name", label: "Название", wide: true }, { k: "short", label: "Сокращение (для ведомости)" }, { k: "sort", label: "Порядок", type: "number" },
       { k: "category", label: "Категория", type: "select", options: catOpts },
-      { k: "eval_type", label: "Оценивание", type: "select", options: [["points", "10 баллов"], ["pass", "зачёт"], ["none", "без отметок"], ["attend", "только посещение (н / выб)"]] },
+      { k: "eval_type", label: "Оценивание", type: "select", options: [["points", scaleMax() + " баллов"], ["pass", "зачёт"], ["none", "без отметок"], ["attend", "только посещение (н / выб)"]] },
       { k: "active", label: "Активен", type: "check", def: true }];
     var dlg = function (s) {
       var f = buildForm(FORM, s || { sort: 500, eval_type: "points", category: "subject" });
@@ -1784,7 +2031,7 @@
       h("tbody", null, rows.map(function (s, i) {
         return h("tr", { class: s.active ? "" : "muted" }, h("td", { class: "n" }, i + 1), h("td", null, h("a", { href: "javascript:void 0", onclick: function () { dlg(s); } }, s.name)), h("td", null, s.short),
           h("td", null, CAT_NAME()[s.category] || "—"),
-          h("td", null, { points: "10 баллов", pass: "зачёт", none: "без отметок", attend: "посещение" }[s.eval_type]), h("td", null, s.active ? "" : "не используется"));
+          h("td", null, { points: scaleMax() + " баллов", pass: "зачёт", none: "без отметок", attend: "посещение" }[s.eval_type]), h("td", null, s.active ? "" : "не используется"));
       })))));
   };
 
@@ -2114,16 +2361,19 @@
           }) }, on ? "Отключить журнал — только ведомости" : "Включить электронный журнал")),
         h("div", { class: "hint" }, "В режиме «только ведомости» скрыты журнал, ввод уроков и текущих отметок, отчёт о пропусках. Ведомости класса, отметки по предметам, поведение, отчёты и выгрузка в отдел образования работают как обычно.")));
       var r = S.me.rules;
-      var f = buildForm([{ k: "min_marks_quarter", label: "Минимум текущих отметок для отметки за четверть", type: "number" },
+      var f = buildForm([{ k: "grade_scale", label: "Система оценивания", type: "select", options: [[10, "10-балльная (Беларусь)"], [5, "5-балльная (Россия)"]], wide: true },
+        { k: "min_marks_quarter", label: "Минимум текущих отметок для отметки за четверть", type: "number" },
         { k: "min_marks_quarter_1h", label: "…если предмет 1 час в неделю", type: "number" },
         { k: "kz_min_point", label: "«Качество знаний»: доля отметок не ниже (балл)", type: "number" },
         { k: "unexcused_na_as_zero", label: "н/а без уважительной причины = 0 при расчёте годовой", type: "check" },
         { k: "show_left_students", label: "Показывать выбывших учащихся в журналах (серым, без возможности ввода отметок)", type: "check", wide: true }], r);
       $main.appendChild(h("div", { class: "card" }, f, h("div", { class: "bar", style: { marginTop: "12px" } }, h("button", { class: "pri", onclick: safe(async function () {
-        S.me.rules = await PUT("/api/rules", f.values()); toast("Сохранено");
+        var rv = f.values(); rv.grade_scale = Number(rv.grade_scale);
+        await PUT("/api/rules", rv); S.me = await GET("/api/me"); toast("Сохранено"); route();
       }) }, "Сохранить")),
         h("div", { class: "hint" }, "Значения по умолчанию соответствуют Правилам проведения аттестации учащихся при освоении содержания образовательных программ общего среднего образования (постановление Министерства образования РБ от 11.07.2022 № 184 с изменениями). При изменении законодательства скорректируйте параметры здесь. ",
-          "СОУ рассчитывается по весам: 10–100%, 9–96%, 8–90%, 7–74%, 6–55%, 5–45%, 4–40%, 3–32%, 2–20%, 1–12%.")));
+          (scaleMax() === 5 ? "СОУ рассчитывается по весам: 5–100%, 4–64%, 3–36%, 2–16%, 1–7%." : "СОУ рассчитывается по весам: 10–100%, 9–96%, 8–90%, 7–74%, 6–55%, 5–45%, 4–40%, 3–32%, 2–20%, 1–12%.") +
+          " При смене шкалы существующие отметки не пересчитываются: переключайте её до начала учебного года.")));
     } else if (tab === "backup") {
       var list = await GET("/api/backups");
       $main.appendChild(h("div", { class: "bar" }, h("button", { class: "pri", onclick: safe(async function () { var b = await POST("/api/backups"); toast("Создана копия " + b.name); route(); }) }, "Создать резервную копию"),
@@ -2194,7 +2444,7 @@
       h("h3", null, "Нормативная основа"),
       h("p", null, "Кодекс Республики Беларусь об образовании; Правила проведения аттестации учащихся при освоении содержания образовательных программ общего среднего образования (постановление Министерства образования РБ от 11.07.2022 № 184, с изменениями); нормы оценки результатов учебной деятельности учащихся по учебным предметам; Закон Республики Беларусь «О защите персональных данных» от 07.05.2021 № 99-З."),
       h("h3", null, "Система оценивания"),
-      h("p", null, "10-балльная шкала, пять уровней: низкий (1–2), удовлетворительный (3–4), средний (5–6), достаточный (7–8), высокий (9–10). Также: зач., незач., осв., н/а, н/и; поведение — прим., уд., неуд."),
+      h("p", null, scaleMax() === 5 ? "5-балльная шкала, четыре уровня: низкий (1–2), удовлетворительный (3), достаточный (4), высокий (5). Также:" : "10-балльная шкала, пять уровней: низкий (1–2), удовлетворительный (3–4), средний (5–6), достаточный (7–8), высокий (9–10). Также:",  h("span", null, " зач., незач., осв., н/а, н/и; поведение — прим., уд., неуд.")),
       h("p", { class: "muted" }, "Программа развивает идеи табличного комплекса «Старт ШКОЛА» (ИП Кудласевич В.В., 2005–2006) и не использует его код."),
       h("p", { class: "muted" }, "Значки интерфейса — Font Awesome Free 6 (fontawesome.com), лицензия CC BY 4.0.")));
   };
@@ -2488,7 +2738,7 @@
     if (tab === "teachers") {
       var vs3 = vsel(params.sid);
       var res3 = h("div");
-      area.appendChild(h("div", { class: "bar" }, vs3, h("button", { onclick: function () { window.print(); } }, "Печать"))); area.appendChild(res3);
+      area.appendChild(h("div", { class: "bar" }, vs3, h("button", { onclick: function () { printDoc(); } }, SG.ico("print", "mr"), "Печать"))); area.appendChild(res3);
       var load3 = safe(async function () {
         params.sid = vs3.value; setParams(params);
         var D = await GET("/api/schedule/" + vs3.value + "/teachers");
@@ -2819,7 +3069,7 @@
     var args = function () { return { year_id: yid(), kind: ks.value, class_id: cs.value, all: all.checked ? 1 : "" }; };
     $main.appendChild(h("div", { class: "bar" }, ks, cs, h("label", null, all, " показать всех (не только риск)"),
       h("button", { class: "pri", onclick: safe(go) }, "Сформировать"), h("button", { onclick: function () { download("/api/reports/risk", Object.assign(args(), { format: "xlsx" })); } }, "Excel"),
-      h("button", { onclick: function () { window.print(); } }, "Печать")));
+      h("button", { onclick: function () { printDoc(); } }, SG.ico("print", "mr"), "Печать")));
     $main.appendChild(area);
     async function go() { var a = args(); params = Object.assign({}, a); setParams(params); clear(area).appendChild(reportTable(await GET("/api/reports/risk", a))); }
     safe(go)();
@@ -2836,7 +3086,7 @@
     var args = function () { return { year_id: yid(), from: from.value, to: to.value, class_id: cs.value, all: all.checked ? 1 : "" }; };
     $main.appendChild(h("div", { class: "bar" }, field("с", from), field("по", to), cs, h("label", null, all, " все нагрузки"),
       h("button", { class: "pri", onclick: safe(go) }, "Сформировать"), h("button", { onclick: function () { download("/api/reports/monitor", Object.assign(args(), { format: "xlsx" })); } }, "Excel"),
-      h("button", { onclick: function () { window.print(); } }, "Печать")));
+      h("button", { onclick: function () { printDoc(); } }, SG.ico("print", "mr"), "Печать")));
     $main.appendChild(area);
     async function go() { var a = args(); params = Object.assign({}, a); setParams(params); clear(area).appendChild(reportTable(await GET("/api/reports/monitor", a))); }
     safe(go)();
@@ -2852,7 +3102,7 @@
     var subj = h("select");
     var area = h("div");
     $main.appendChild(h("div", { class: "bar" }, grp, metric, kinds, subj, h("button", { class: "pri", onclick: safe(go) }, "Показать"),
-      h("button", { onclick: function () { download("/api/reports/analysis", Object.assign(args(), { format: "xlsx" })); } }, "Excel"), h("button", { onclick: function () { window.print(); } }, "Печать")));
+      h("button", { onclick: function () { download("/api/reports/analysis", Object.assign(args(), { format: "xlsx" })); } }, "Excel"), h("button", { onclick: function () { printDoc(); } }, SG.ico("print", "mr"), "Печать")));
     $main.appendChild(area);
     var first = true;
     function args() { return { group: grp.value, kinds: kinds.value, subject_id: subj.value, metric: metric.value }; }
