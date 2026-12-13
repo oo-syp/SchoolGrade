@@ -14,7 +14,8 @@
 <title>SchoolGrade</title>
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="app.css">
-<link rel="stylesheet" href="ios.css">
+<link rel="stylesheet" href="ios.css" id="ios-css">
+<script>try{if(localStorage.getItem("sg-design")==="classic"){document.getElementById("ios-css").disabled=true;document.documentElement.setAttribute("data-design","classic")}}catch(e){}</script>
 <script>try{var t=localStorage.getItem("sg-theme");if(t==="light"||t==="dark")document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
 </head>
 <body>

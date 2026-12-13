@@ -278,3 +278,7 @@ table.ptp td.act button{margin-right:4px}
 .chip.on{background:var(--navy2,#2f5d9f);color:#fff;border-color:var(--navy2,#2f5d9f)}
 .chip.all{border-style:dashed;color:var(--muted)}
 .chip .ic.mr{margin-right:4px}
+
+/* 1.7: элементы современного оформления скрыты в классическом виде (ios.css отключён) */
+.tabbar,.sheet-more,.themesw,.jmode{display:none}
+.apr-seg{display:flex;flex-wrap:wrap;gap:8px}

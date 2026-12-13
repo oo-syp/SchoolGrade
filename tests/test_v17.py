@@ -39,6 +39,32 @@ class V17Test(TP.PulseTest):
         self.assertIn("viewport-fit=cover", html)
         self.assertIn("manifest.webmanifest", html)
 
+    def test_more_sheet_and_design_switch(self):
+        try:
+            from playwright.sync_api import sync_playwright
+        except Exception:
+            self.skipTest("нет playwright")
+        with sync_playwright() as pw:
+            br = pw.chromium.launch()
+            ctx = br.new_context(viewport={"width": 390, "height": 800}, is_mobile=True, has_touch=True)
+            p = ctx.new_page()
+            TP.ui_login(p, self.base, "admin", "Secret123")
+            p.click(".tabbar button[data-more]")
+            p.wait_for_selector(".more-sheet a.mi")
+            p.query_selector_all(".more-sheet a.mi")[2].click()
+            p.wait_for_timeout(600)
+            self.assertTrue(p.query_selector(".tabbar"))
+            self.assertFalse(p.query_selector(".login"))
+            self.assertEqual(p.evaluate("location.hash"), "#/journal")
+            p.evaluate("location.hash='#/appearance'")
+            p.wait_for_selector(".apr-seg")
+            p.click(".apr-seg button >> nth=1")
+            self.assertTrue(p.evaluate("document.getElementById('ios-css').disabled"))
+            p.reload()
+            p.wait_for_timeout(500)
+            self.assertTrue(p.evaluate("document.getElementById('ios-css').disabled"))
+            br.close()
+
 
 for _n in dir(TP.PulseTest):          # унаследованные тесты «Активности» здесь не повторяем
     if _n.startswith("test_") and _n not in V17Test.__dict__:

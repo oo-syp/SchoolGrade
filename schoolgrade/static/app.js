@@ -304,6 +304,32 @@
     var dark = t === "dark" || (t === "auto" && window.matchMedia && matchMedia("(prefers-color-scheme: dark)").matches);
     Array.prototype.forEach.call(document.querySelectorAll("meta[name=theme-color]"), function (m) { m.setAttribute("content", dark ? "#000000" : "#f2f2f7"); m.removeAttribute("media"); });
   }
+  // вид программы: «modern» (спокойный, в стиле Apple) или «classic» (как в версии 1.6)
+  function designPref() { try { return localStorage.getItem("sg-design") === "classic" ? "classic" : "modern"; } catch (e) { return "modern"; } }
+  function applyDesign(d) {
+    try { if (d === "classic") localStorage.setItem("sg-design", "classic"); else localStorage.removeItem("sg-design"); } catch (e) { }
+    var l = document.getElementById("ios-css"); if (l) l.disabled = d === "classic";
+    document.documentElement.setAttribute("data-design", d);
+  }
+  function pageAppearance() {
+    window.scrollTo(0, 0); clear($main);
+    var box = h("div", { class: "card", style: { maxWidth: "640px" } });
+    function seg(title, hint, opts, cur, fn) {
+      var wrap = h("div", { class: "apr-seg" });
+      opts.forEach(function (o) {
+        wrap.appendChild(h("button", { type: "button", class: cur() === o[0] ? "pri" : "", onclick: function () {
+          fn(o[0]); Array.prototype.forEach.call(wrap.children, function (c, i) { c.className = opts[i][0] === cur() ? "pri" : ""; });
+        } }, SG.ico(o[2], "mr"), o[1]));
+      });
+      return h("div", { style: { marginBottom: "22px" } }, h("h3", { style: { marginTop: 0 } }, title), h("p", { class: "muted" }, hint), wrap);
+    }
+    box.appendChild(seg("Вид программы", "Новое оформление спокойное и матовое, с нижней панелью вкладок на телефоне. Если оно не подходит, вернитесь к классическому виду — как в версии 1.6. Выбор действует только в этом браузере.",
+      [["modern", "Современное", "palette"], ["classic", "Классическое", "table-list"]], designPref, applyDesign));
+    box.appendChild(seg("Тема", "Светлая, тёмная или как в системе. Тема работает в современном оформлении.",
+      [["auto", "Авто", "circle-half-stroke"], ["light", "Светлая", "sun"], ["dark", "Тёмная", "moon"]], themePref, applyTheme));
+    head("Оформление", "Внешний вид программы на этом устройстве");
+    $main.appendChild(box);
+  }
   function themeSwitch() {
     var cur = themePref(), box = h("div", { class: "themesw", role: "group", "aria-label": "Тема оформления" });
     [["auto", "Авто", "circle-half-stroke"], ["light", "Светлая", "sun"], ["dark", "Тёмная", "moon"]].forEach(function (x) {
@@ -379,7 +405,7 @@
         u.can_manage && !deptMode() ? h("div", { style: { padding: "8px 12px" } }, h("button", { class: "danger", style: { width: "100%" }, onclick: emergencyDialog }, SG.ico("bullhorn"), "Экстренное оповещение")) : null,
         h("div", { class: "who" }, h("div", null, u.full_name || u.login), h("div", null, u.role_name),
           S.me.years.length ? ysel : null, themeSwitch(),
-          h("div", { style: { marginTop: "8px" } }, h("a", { href: "#/help", style: { fontWeight: "600" } }, SG.ico("circle-question", "nv"), "Как пользоваться"), h("br"), h("a", { href: "#/password" }, "Сменить пароль"), " · ",
+          h("div", { style: { marginTop: "8px" } }, h("a", { href: "#/help", style: { fontWeight: "600" } }, SG.ico("circle-question", "nv"), "Как пользоваться"), h("br"), h("a", { href: "#/appearance" }, "Оформление"), " · ", h("a", { href: "#/password" }, "Сменить пароль"), " · ",
             h("a", { href: "javascript:void 0", onclick: safe(async function () { await POST("/api/logout"); S.me = null; renderLogin(); }) }, "Выход")))),
       $main));
   }
@@ -400,6 +426,7 @@
       body.appendChild(h("div", { class: "mg" }, "Учебный год")); body.appendChild(ys);
     }
     body.appendChild(h("div", { class: "mg" }, "Оформление")); body.appendChild(themeSwitch());
+    body.appendChild(h("a", { class: "mi", href: "#/appearance", onclick: function () { close(); } }, SG.ico("palette"), "Вид программы и тема"));
     body.appendChild(h("div", { class: "mg" }, u.full_name || u.login));
     body.appendChild(h("div", { class: "muted" }, u.role_name));
     body.appendChild(h("a", { class: "mi", href: "#/password", onclick: function () { close(); } }, SG.ico("key"), "Сменить пароль"));
@@ -432,6 +459,7 @@
     S.rid++;
     var fn = ROUTES[name] || ROUTES[""];
     if (name === "password") return pagePassword();
+    if (name === "appearance") return pageAppearance();
     var navIt = null;
     (deptMode() ? NAV_DEPT : NAV_SCHOOL).forEach(function (g) { g[1].forEach(function (it) { if (it[0] === "#/" + name) navIt = it; }); });
     if (navIt && navIt[3] && !featOn(navIt[3])) {

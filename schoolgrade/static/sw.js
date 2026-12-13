@@ -1,5 +1,5 @@
 /* SchoolGrade 1.7 — офлайн-кэш интерфейса. Данные (/api/*) всегда берутся с сервера школы и не кэшируются. */
-var CACHE = "schoolgrade-ui-v1.7.0";
+var CACHE = "schoolgrade-ui-v1.7.1";
 var SHELL = ["./", "index.html", "app.css", "ios.css", "app.js", "pulse.js", "icons.js", "icons_data.js", "help.js",
   "manifest.webmanifest", "icon.svg", "icon-192.png", "icon-512.png", "apple-touch-icon.png"];
 self.addEventListener("install", function (e) {
