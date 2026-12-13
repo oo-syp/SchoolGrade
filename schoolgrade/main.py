@@ -128,41 +128,61 @@ def run_gui(app, srv, cfg, data_dir):
     st = {"app": app, "srv": srv}
     root = tk.Tk()
     root.title("%s %s — сервер" % (APP_NAME, APP_VERSION))
-    root.geometry("600x560")
-    root.minsize(520, 520)
+    root.geometry("680x820")
+    root.minsize(620, 760)
     try:
         ico = os.path.join(resource_dir(), "icon.ico")
         if os.path.exists(ico):
             root.iconbitmap(ico)
     except Exception:
         pass
-    bg = "#f4f6fa"
+    from . import winui
+    th = winui.GRADE
+    bg = th.bg
     root.configure(bg=bg)
-    tk.Label(root, text=APP_NAME, font=("Segoe UI", 20, "bold"), fg="#1f3a68", bg=bg).pack(pady=(14, 0))
-    tk.Label(root, text="Учёт результатов учебной деятельности учащихся", font=("Segoe UI", 10), bg=bg).pack()
-    status = tk.Label(root, text="Сервер работает", font=("Segoe UI", 10, "bold"), fg="#1b7f3b", bg=bg)
-    status.pack(pady=(10, 4))
-    tk.Label(root, text="Адреса для входа (по имени компьютера — первый в списке):", bg=bg, font=("Segoe UI", 9)).pack()
-    box = tk.Text(root, height=6, width=64, font=("Consolas", 10), relief="flat", bd=6)
-    box.pack(padx=16, pady=6, fill="x")
+    outer = tk.Frame(root, bg=bg)
+    outer.pack(fill="both", expand=True, padx=20, pady=16)
+    icon_img = winui.app_icon(root, os.path.join(resource_dir(), "icon-192.png"))
+    winui.header(outer, th, APP_NAME, 'Учёт результатов учебной деятельности учащихся', APP_VERSION, icon_img).pack(fill="x")
+    upd_slot = tk.Frame(outer, bg=bg)
+    upd_slot.pack(fill="x", pady=(10, 0))
+    stat_card = winui.Card(outer, th)
+    stat_card.pack(fill="x", pady=(8, 0))
+    pill = winui.StatusPill(stat_card.body, th)
+    pill.pack(anchor="w")
+    tk.Label(stat_card.body, text='Адреса для входа (по имени компьютера — первый в списке):', bg=th.card, fg=th.muted, font=("Segoe UI", 9), justify="left").pack(anchor="w", pady=(8, 4))
+    box = tk.Frame(stat_card.body, bg=th.card)
+    box.pack(fill="x")
+    toast_lbl = tk.Label(stat_card.body, text="", bg=th.card, fg=th.ok, font=("Segoe UI", 9))
+    toast_lbl.pack(anchor="w")
+
+    def toast(text):
+        toast_lbl.config(text=text)
+        root.after(2500, lambda: toast_lbl.config(text=""))
+
+    def copy_one(u):
+        root.clipboard_clear()
+        root.clipboard_append(u)
+        toast("Адрес скопирован")
 
     def fill_urls():
-        box.configure(state="normal")
-        box.delete("1.0", "end")
-        box.insert("1.0", "\n".join(urls(cfg["port"], cfg["host"])))
-        box.configure(state="disabled")
+        try:
+            lst = urls(cfg["port"], cfg["host"])
+        except Exception:  # noqa — служба ещё не создала базу
+            lst = ["http://127.0.0.1:%d" % cfg["port"]]
+        winui.url_rows(box, th, lst, copy_one)
 
     def primary_url():
         return urls(cfg["port"], cfg["host"])[0]
 
     def copy_url():
-        root.clipboard_clear()
-        root.clipboard_append(primary_url())
-        messagebox.showinfo(APP_NAME, "Адрес скопирован:\n" + primary_url())
+        copy_one(primary_url())
 
     fill_urls()
-    btns = tk.Frame(root, bg=bg)
-    btns.pack(pady=6)
+    ctl = winui.Card(outer, th, "Управление")
+    ctl.pack(fill="x", pady=(10, 0))
+    btns = tk.Frame(ctl.body, bg=th.card)
+    btns.pack(fill="x")
 
     def open_browser():
         webbrowser.open("http://127.0.0.1:%d" % cfg["port"])
@@ -200,29 +220,39 @@ def run_gui(app, srv, cfg, data_dir):
                 st["app"].db.close()
             root.destroy()
 
-    for text, cmd in [("Открыть программу", open_browser), ("Копировать адрес", copy_url), ("Резервная копия", backup_now),
-                      ("Папка с данными", open_folder), ("Остановить", quit_app)]:
-        tk.Button(btns, text=text, command=cmd, width=15, font=("Segoe UI", 9)).pack(side="left", padx=2)
+    def check_updates():
+        upd.check(False)
+
+    items = [("Открыть программу", open_browser, "primary"), ("Копировать адрес", copy_url, "secondary"),
+             ("Резервная копия", backup_now, "secondary"), ("Папка с данными", open_folder, "secondary"),
+             ("Проверить обновления", check_updates, "secondary"), ("Остановить", quit_app, "danger")]
+    for i, (text, cmd, kind) in enumerate(items):
+        winui.FlatButton(btns, th, text, cmd, kind=kind).grid(row=i // 3, column=i % 3, padx=3, pady=3, sticky="ew")
+    for c in range(3):
+        btns.grid_columnconfigure(c, weight=1, uniform="b")
 
     # --- служба Windows
-    svc = tk.LabelFrame(root, text=" Служба Windows ", bg=bg, font=("Segoe UI", 9, "bold"), padx=10, pady=6)
-    svc.pack(fill="x", padx=16, pady=8)
+    svc_card = winui.Card(outer, th, "Автозапуск")
+    svc_card.pack(fill="x", pady=(10, 0))
+    svc = svc_card.body
     var = tk.BooleanVar(value=service_on())
-    chk = tk.Checkbutton(svc, text="Запускать при старте Windows (автозагрузка)", variable=var, bg=bg, font=("Segoe UI", 10))
+    chk = tk.Checkbutton(svc, text="Запускать при старте Windows (автозагрузка)", variable=var, bg=th.card, activebackground=th.card, fg=th.text,
+                         selectcolor=th.card, font=("Segoe UI", 10))
     chk.pack(anchor="w")
-    svc_lbl = tk.Label(svc, text="", bg=bg, fg="#555", font=("Segoe UI", 8), justify="left", wraplength=520)
+    svc_lbl = tk.Label(svc, text="", bg=th.card, fg=th.muted, font=("Segoe UI", 9), justify="left", wraplength=560)
     svc_lbl.pack(anchor="w")
-    tk.Label(svc, text="Сервер запускается при включении компьютера, до входа пользователя в систему. При включённой службе окно "
-                       "нельзя закрыть крестиком; остановка — «Диспетчер задач» (администратор) или services.msc.",
-             bg=bg, fg="#555", font=("Segoe UI", 8), justify="left", wraplength=540).pack(anchor="w", pady=(2, 4))
+    tk.Label(svc, text="Сервер запускается при включении компьютера, до входа пользователя в систему. Пока автозапуск включён, окно "
+                       "нельзя закрыть крестиком; остановить сервер можно в «Диспетчере задач» (от администратора) или в «Планировщике заданий».", bg=th.card, fg=th.muted, font=("Segoe UI", 8), justify="left", wraplength=560).pack(anchor="w", pady=(2, 8))
 
     def refresh_svc():
         s = winservice.status()
-        names = {"none": "не установлена", "running": "установлена, работает", "stopped": "установлена, остановлена", "pending": "запускается…"}
-        svc_lbl.config(text="Состояние службы: " + names.get(s, s) + ("" if winservice.IS_WIN else " (только в Windows)"))
-        status.config(text="Сервер работает как служба Windows" if s in ("running", "pending") else
-                      ("Служба установлена, но остановлена" if s == "stopped" else "Сервер работает"),
-                      fg="#1b7f3b" if s != "stopped" else "#b26a00")
+        k = winservice.kind() if s != "none" else "none"
+        names = {"none": "выключен", "running": "включён, работает", "stopped": "включён, но сервер остановлен", "pending": "запускается…"}
+        how = {"service": " (служба Windows)", "task": " (задание планировщика)"}.get(k, "")
+        svc_lbl.config(text="Автозапуск: " + names.get(s, s) + how + ("" if winservice.IS_WIN else " (только в Windows)"))
+        pill.set("Сервер работает в фоне (автозапуск)" if s in ("running", "pending") else
+                 ("Автозапуск включён, но сервер остановлен" if s == "stopped" else "Сервер работает"),
+                 "warn" if s == "stopped" else "ok")
 
     def restart_local():
         try:
@@ -284,11 +314,44 @@ def run_gui(app, srv, cfg, data_dir):
                 messagebox.showerror(APP_NAME, "Службу удалить не удалось (нужны права администратора).")
         refresh_svc()
 
-    tk.Button(svc, text="Применить", command=apply_service, width=14, font=("Segoe UI", 9, "bold")).pack(anchor="w")
+    winui.FlatButton(svc, th, "Применить", apply_service, kind="primary").pack(anchor="w")
     refresh_svc()
-    tk.Label(root, text="Данные: " + data_dir, bg=bg, fg="#555", font=("Segoe UI", 8), wraplength=560).pack(pady=(4, 0))
-    tk.Label(root, text="%s\nРазработчик: %s · %s" % (APP_ORG, APP_AUTHOR, APP_CITY_YEAR), bg=bg, fg="#666",
-             font=("Segoe UI", 8)).pack(side="bottom", pady=8)
+    tk.Label(outer, text="Данные: %s" % data_dir, bg=bg, fg=th.muted, font=("Segoe UI", 8), wraplength=600, justify="left").pack(anchor="w", pady=(10, 0))
+    tk.Label(outer, text="%s · Разработчик: %s · %s" % (APP_ORG, APP_AUTHOR, APP_CITY_YEAR), bg=bg, fg=th.muted,
+             font=("Segoe UI", 8), wraplength=600, justify="left").pack(anchor="w", pady=(2, 0))
+
+    # --- обновление из окна
+    def autostart_cmds():
+        k = winservice.kind()
+        if k == "service":
+            return (["sc stop SchoolGrade"], ["sc start SchoolGrade"])
+        if k == "task":
+            return (["schtasks /End /TN \"SchoolGrade\""], ["schtasks /Run /TN \"SchoolGrade\""])
+        return None
+
+    def before_apply():
+        if st["app"]:
+            try:
+                st["app"].db.backup(st["app"].backup_dir, "before_update")
+            except Exception:  # noqa — копия не критична для замены exe
+                pass
+        stop_local()
+
+    def quit_now():
+        root.destroy()
+        os._exit(0)
+
+    upd = winui.Updater(root, th, APP_NAME, "oo-syp/SchoolGrade", APP_VERSION,
+                        {"data_dir": data_dir, "autostart": autostart_cmds, "before_apply": before_apply, "quit": quit_now}, upd_slot)
+
+    def silent_check():
+        try:
+            if st["app"] and not st["app"].db.get_setting("update_check", True):
+                return
+        except Exception:  # noqa
+            pass
+        upd.check(True)
+    root.after(2500, silent_check)
     root.protocol("WM_DELETE_WINDOW", quit_app)
     def tick():
         refresh_svc()
