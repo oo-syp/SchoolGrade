@@ -2011,7 +2011,55 @@
       if (s) b.push({ text: "Удалить", cls: "danger", fn: async function () { if (!confirmBox("Удалить сотрудника? Лучше снять отметку «Работает».")) return false; await DEL("/api/staff/" + s.id); route(); } });
       modal(s ? "Сотрудник" : "Новый сотрудник", f, b);
     };
-    head("Сотрудники", "Педагогические и иные работники", h("button", { class: "pri", onclick: function () { dlg(null); } }, "+ Сотрудник"));
+    // импорт списка сотрудников из Excel / CSV (1.7.3)
+    var importDlg = safe(async function () {
+      var st = { file: null, prev: null };
+      var info = h("div", { class: "hint" }, "Выберите файл .xlsx, .xls или .csv. Первая строка — заголовки столбцов (Фамилия, Имя, Отчество или ФИО, Должность, Предметы, Образование, Категория, Телефон и др.). Порядок столбцов любой.");
+      var out = h("div");
+      var upd = h("input", { type: "checkbox" });
+      var updRow = h("label", { style: { display: "none", margin: "8px 0" } }, upd, " Дополнить данными из файла тех, кто уже есть в списке (поиск по ФИО; пустые ячейки данные не стирают)");
+      var fileBtn = h("button", { onclick: safe(async function () {
+        var fs = await pickFile(".xlsx,.xls,.csv,.txt");
+        if (!fs.length) return;
+        st.file = { filename: fs[0].name, data: await fileToB64(fs[0]) };
+        fileName.textContent = fs[0].name;
+        var r = await POST("/api/staff/import", st.file);
+        st.prev = r;
+        out.innerHTML = "";
+        var c = r.counts;
+        out.appendChild(h("div", { style: { margin: "10px 0", display: "flex", gap: "8px", flexWrap: "wrap" } },
+          h("span", { class: "pill" }, "Новых: " + c["new"]), h("span", { class: "pill" }, "Уже есть: " + c.exists),
+          h("span", { class: "pill" }, "Повторы в файле: " + c.dup), h("span", { class: "pill" }, "С ошибками: " + c.error)));
+        updRow.style.display = c.exists ? "block" : "none";
+        if (!r.header) out.appendChild(h("div", { class: "hint" }, "Заголовки столбцов не найдены: список прочитан как «ФИО; Должность; Предметы». Лучше добавьте первую строку с заголовками или скачайте шаблон."));
+        var LBL = { "new": "будет добавлен", exists: "уже есть", dup: "повтор — пропущен", error: "ошибка" };
+        out.appendChild(h("div", { class: "tw", style: { maxHeight: "340px", overflow: "auto" } }, h("table", { class: "t" },
+          h("thead", null, h("tr", null, ["Стр.", "ФИО", "Должность", "Предметы", "Результат"].map(function (x) { return h("th", null, x); }))),
+          h("tbody", null, r.rows.map(function (it) {
+            var rec = it.rec;
+            return h("tr", { class: it.status === "new" ? "" : "muted" }, h("td", { class: "n" }, it.line),
+              h("td", null, [rec.last_name, rec.first_name, rec.middle_name].filter(Boolean).join(" ")),
+              h("td", null, rec.position || ""), h("td", null, rec.subjects_text || ""),
+              h("td", null, LBL[it.status] + (it.msg && it.status !== "exists" ? " (" + it.msg + ")" : ""),
+                it.warns && it.warns.length ? h("div", { class: "hint" }, it.warns.join("; ")) : null));
+          })))));
+        if (r.total > r.rows.length) out.appendChild(h("div", { class: "hint" }, "Показаны первые " + r.rows.length + " из " + r.total + " строк."));
+      }) }, "Выбрать файл…");
+      var fileName = h("span", { class: "muted", style: { marginLeft: "8px" } }, "");
+      modal("Импорт сотрудников из Excel", h("div", null, info,
+        h("div", { style: { margin: "10px 0" } }, fileBtn, fileName, " ", h("a", { href: "/api/staff/import/template", style: { marginLeft: "12px" } }, "Скачать шаблон")),
+        updRow, out),
+        [{ text: "Импортировать", cls: "pri", fn: async function () {
+          if (!st.prev) { toast("Сначала выберите файл", true); return false; }
+          if (!st.prev.counts["new"] && !(upd.checked && st.prev.counts.exists)) { toast("Нет данных для добавления", true); return false; }
+          var r = await POST("/api/staff/import", { filename: st.file.filename, data: st.file.data, commit: true, existing: upd.checked ? "update" : "skip" });
+          toast("Добавлено: " + r.added + (r.updated ? ", обновлено: " + r.updated : "") + (r.skipped ? ", пропущено: " + r.skipped : ""));
+          route();
+        } }]);
+    });
+    head("Сотрудники", "Педагогические и иные работники", h("div", { style: { display: "flex", gap: "8px", flexWrap: "wrap" } },
+      S.me.user.can_manage ? h("button", { onclick: importDlg }, "Импорт из Excel") : null,
+      h("button", { class: "pri", onclick: function () { dlg(null); } }, "+ Сотрудник")));
     var rows = await GET("/api/staff");
     $main.appendChild(h("div", { class: "tw" }, h("table", { class: "t" }, h("thead", null, h("tr", null, ["ФИО", "Должность", "Предметы", "Категория", "Образование", "Стаж с", "Статус"].map(function (x) { return h("th", null, x); }))),
       h("tbody", null, rows.map(function (s) {
