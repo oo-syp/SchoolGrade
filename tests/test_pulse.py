@@ -449,7 +449,7 @@ class PulseTest(unittest.TestCase):
         d.ex("INSERT INTO classes(grade,letter,year_id) SELECT 5,'А',NULL WHERE 0")
         d.close()
         d = DB.Database(path)
-        self.assertEqual(d.val("SELECT value FROM meta WHERE key='schema'"), "9")
+        self.assertEqual(d.val("SELECT value FROM meta WHERE key='schema'"), "10")
         for t in ("pulse_types", "pulse_events", "pulse_events_archive", "pulse_lesson_end"):
             self.assertIsNotNone(d.val("SELECT 1 FROM sqlite_master WHERE name=?", (t,)), t)
         d.close()

@@ -248,6 +248,7 @@ table.t th.sortable{cursor:pointer}
 .ic{display:inline-flex;width:1.05em;height:1.05em;vertical-align:-.16em;flex:none;align-items:center;justify-content:center}
 .ic svg{width:100%;height:100%;display:block}
 .ic.mr{margin-right:7px}
+.ic.ml{margin-left:5px}
 .nav a .ic{width:1.15em;height:1.15em;margin:0;opacity:.85}
 .nav a .ic.mr{margin:0}
 h1 .ic,h2 .ic,h3 .ic{color:var(--navy2);opacity:.9}
@@ -286,3 +287,34 @@ table.ptp td.act button{margin-right:4px}
 /* руководство: значки вкладок и заголовков отделены от текста */
 .help-tabs .ic,.tabs a .ic,.help h3 .ic{margin-right:7px;vertical-align:-2px}
 .tabs a{display:inline-flex;align-items:center}
+/* 1.7.4: план кабинета и рассадка по ПК */
+.modal.pc-modal{max-width:1180px}
+.pc-wrap{display:flex;gap:14px;align-items:flex-start;flex-wrap:wrap;margin-top:8px}
+.pc-scroll{overflow:auto;max-width:100%;flex:1 1 520px}
+.pc-side{flex:0 1 260px;min-width:220px}
+.pc-list{flex:0 1 340px;min-width:260px;max-height:62vh;overflow:auto}
+.pc-plan{position:relative;border:2px solid var(--muted);border-top:4px solid var(--navy2);border-radius:4px;background-color:var(--card);
+  background-image:linear-gradient(to right,rgba(127,127,127,.12) 1px,transparent 1px),linear-gradient(to bottom,rgba(127,127,127,.12) 1px,transparent 1px);touch-action:none;user-select:none}
+.pc-it{position:absolute;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;border:1px solid var(--muted);border-radius:4px;
+  background:var(--bg);font-size:11px;line-height:1.1;text-align:center;overflow:hidden;cursor:pointer;padding:1px}
+.pc-it b{font-size:11px;white-space:nowrap}
+.pc-it small{font-size:10px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.pc-it.pc-pc,.pc-it.pc-teacher{background:rgba(43,108,176,.16);border-color:var(--accent)}
+.pc-it.pc-teacher{background:rgba(120,80,200,.18)}
+.pc-it.pc-board{background:#2f4f3f;color:#fff;border-color:#2f4f3f}
+.pc-it.pc-board small{color:#dfe}
+.pc-it.pc-door{background:rgba(200,150,80,.22);border-style:dashed}
+.pc-it.pc-window{background:rgba(80,170,230,.2);border-style:dotted}
+.pc-it.pc-desk,.pc-it.pc-cabinet{background:rgba(150,130,100,.16)}
+.pc-it.busy{box-shadow:inset 0 -3px 0 var(--ok)}
+.pc-it.on{outline:3px solid var(--gold);z-index:2}
+.pc-it .who{color:var(--ink)}
+.pc-row{display:flex;align-items:center;gap:8px;padding:3px 4px;border-bottom:1px solid var(--line)}
+.pc-row .n{width:22px;color:var(--muted);text-align:right}
+.pc-row .nm{flex:1}
+.pc-row.on{background:rgba(242,201,76,.25)}
+.pc-tools button{padding:4px 8px}
+table.jr th.pc-col,table.jr td.pc-col{min-width:60px;padding:0 6px!important;text-align:center}
+table.jr td.pc-col{cursor:pointer;font-size:12px;white-space:nowrap;color:var(--muted)}
+table.jr td.pc-ov{color:var(--accent)}
+@media print{.pc-col{display:none}}

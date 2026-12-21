@@ -352,7 +352,7 @@ def run_service(start_server, stop_server):
             report(STOPPED)
 
     m_cb = MAIN(svc_main)
-    table = (ENTRY * 2)(ENTRY(SERVICE_NAME, m_cb), ENTRY(None, None))
+    table = (ENTRY * 2)(ENTRY(SERVICE_NAME, m_cb), ENTRY())   # последняя запись — нулевая (ENTRY(None, None) ctypes не принимает)
     adv.StartServiceCtrlDispatcherW.argtypes = [ctypes.POINTER(ENTRY)]
     if not adv.StartServiceCtrlDispatcherW(table):
         raise RuntimeError("Не удалось подключиться к диспетчеру служб (запуск возможен только как служба): код %d" % ctypes.get_last_error())

@@ -37,6 +37,7 @@ def _staff_short(sid):
 def _room_out(r):
     r = dict(r)
     r["kind_name"] = KINDS.get(r["kind"], r["kind"])
+    r["has_plan"] = bool(r.pop("plan", ""))      # 1.7.4: сам план отдаётся отдельно (/api/classrooms/:id/plan)
     return r
 
 

@@ -334,8 +334,12 @@ class Updater:
             self.hooks["before_apply"]()
             exe = sys.executable
             stop, start = auto if auto else ((), ())
-            text = selfupdate.make_script(exe, new, os.getpid(), stop, start, log=os.path.join(self.hooks["data_dir"], "update.log"))
-            selfupdate.launch(text, self.hooks["data_dir"], elevated=bool(auto))
+            log = os.path.join(self.hooks["data_dir"], "update.log")
+            marker = os.path.join(self.hooks["data_dir"], selfupdate.MARKER)
+            text = selfupdate.make_script(exe, new, os.getpid(), stop, start, log=log, marker=marker, ppid=selfupdate.loader_pid())
+            status.configure(text="Запуск обновления…", fg=self.th.muted)
+            win.update_idletasks()
+            selfupdate.launch(text, self.hooks["data_dir"], elevated=bool(auto), log=log)
         except selfupdate.UpdateError as e:
             status.configure(text=str(e), fg=self.th.bad)
             return

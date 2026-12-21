@@ -53,7 +53,10 @@ def detect_columns(row):
     known = [f for f in fields if f]
     strong = [f for f in known if f in ("fio", "last_name") and _norm_head(row[fields.index(f)]) in ("фио", "ф и о", "фамилия", "фамилия имя отчество")]
     if len(known) < 2 and not strong:
-        return None          # одна ячейка вроде «Учитель» — это данные, а не заголовок
+        # одна ячейка вроде «Учитель» в файле из одного столбца — заголовок, если ниже идут ФИО (2–3 слова)
+        if len(row) == 1 and known == ["fio"] and len(_norm_head(row[0]).split()) == 1:
+            return ["fio"]
+        return None
     return fields
 
 
@@ -61,9 +64,13 @@ def _date(v):
     v = (v or "").strip()
     if not v:
         return "", None
-    if re.match(r"^\d{4}-\d{2}-\d{2}$", v):
-        return v, None
-    m = re.match(r"^(\d{1,2})[./\- ](\d{1,2})[./\- ](\d{2,4})$", v)
+    m = re.match(r"^(\d{4})-(\d{2})-(\d{2})(?:[ T]\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?)?$", v)   # ГГГГ-ММ-ДД, можно со временем
+    if m:
+        try:
+            return DT.date(int(m.group(1)), int(m.group(2)), int(m.group(3))).isoformat(), None
+        except ValueError:
+            return "", "неверная дата «{}»".format(v)
+    m = re.match(r"^(\d{1,2})[./\- ](\d{1,2})[./\- ](\d{2,4})(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?$", v)
     if m:
         d, mo, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
         if y < 100:
@@ -72,7 +79,7 @@ def _date(v):
             return DT.date(y, mo, d).isoformat(), None
         except ValueError:
             return "", "неверная дата «{}»".format(v)
-    if re.match(r"^\d{5}(\.0+)?$", v):                       # числовая дата Excel
+    if re.match(r"^\d{5}(\.\d+)?$", v):                      # числовая дата Excel (дробная часть — время)
         try:
             return (DT.date(1899, 12, 30) + DT.timedelta(days=int(float(v)))).isoformat(), None
         except (ValueError, OverflowError):

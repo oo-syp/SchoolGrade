@@ -172,7 +172,7 @@ class V162(unittest.TestCase):
         self.adm.call("GET", "/api/reports/class_summary?kind=q1", expect=400)
 
     def test_05_schema(self):
-        self.assertEqual(self.app.db.val("SELECT value FROM meta WHERE key='schema'"), "9")
+        self.assertEqual(self.app.db.val("SELECT value FROM meta WHERE key='schema'"), "10")
         cols = [r["name"] for r in self.app.db.q("PRAGMA table_info(assignments)")]
         self.assertIn("scheme", cols)
 

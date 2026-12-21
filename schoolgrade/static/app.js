@@ -86,13 +86,21 @@
   function scaleMax() { return (S.me && S.me.scale) || 10; }
   function scaleName() { return scaleMax() === 5 ? "5-балльная система" : "10-балльная система"; }
   function isPointStr(v) { return /^\d{1,2}$/.test(v) && Number(v) >= 1 && Number(v) <= scaleMax(); }
+  // 1.7.4: двойная отметка «9/8» — в расчётах две отметки
+  function markPts(v) {
+    v = String(v || "");
+    if (isPointStr(v)) return [Number(v)];
+    var m = /^(\d{1,2})\/(\d{1,2})$/.exec(v);
+    return m && isPointStr(m[1]) && isPointStr(m[2]) ? [Number(m[1]), Number(m[2])] : [];
+  }
+  function ptsOf(vals) { var o = []; vals.forEach(function (v) { o = o.concat(markPts(v)); }); return o; }
   function levelOf(n) {
     var L = (S.me && S.me.levels) || [];
     for (var i = 0; i < L.length; i++) if (n >= L[i].range[0] && n <= L[i].range[1]) return L[i];
     return null;
   }
   function lvClass(v) {
-    var n = parseInt(v, 10);
+    var mp = markPts(v), n = mp.length ? Math.min.apply(null, mp) : parseInt(v, 10);
     if (/^н[буn]?$/.test(v) || v === "н/а" || v === "незач.") return "v-n";
     if (!(n >= 1)) return "";
     var L = levelOf(n);
@@ -1041,6 +1049,8 @@
       edit || subOnly ? h("button", { class: "pri", onclick: function () { lessonDialog(a.id, null, reload, subOnly ? subD : null); } }, "+ Урок") : null,
       !monthMode && J.period && a.eval_type === "points" && (edit || J.can_edit) ? h("button", { title: "Выписка оценок из санатория, больницы и т. п. (по периоду, без привязки к дате урока)", onclick: function () { extractDialog(J, null, reload); } }, SG.ico("file-medical", "mr"), "Выписка оценок") : null,
       J.can_order ? h("button", { title: "Изменить порядок учащихся в этом журнале", onclick: function () { orderDialog(J, reload); } }, SG.ico("up-down", "mr"), "Порядок учащихся") : null,
+      a.eval_type === "points" && J.can_dual ? dualToggle(a, reload) : (a.dual ? h("span", { class: "pill", title: "По предмету можно ставить двойные отметки (9/8): в расчётах это две отметки" }, "двойные отметки 9/8") : null),
+      J.pcs && PCS && !monthMode && (J.can_edit || subOnly) ? h("button", { title: "Рассадка учащихся по компьютерам: постоянная или на отдельный урок", onclick: function () { PCS.seatDialog(J, reload, null, canLesson); } }, SG.ico("display", "mr"), "Рассадка ПК") : null,
       h("button", { title: "Печать страниц журнала по форме", onclick: function () { printJournal(J); } }, "Печать"),
       edit && a.eval_type === "points" ? h("button", { title: "Записать отметки из файла программы SchoolTest", onclick: safe(function () { return schoolTestMarks(a, reload); }) }, "Отметки SchoolTest") : null,
       monthMode || !featOn("finals") ? null : h("button", { onclick: function () { location.hash = "#/finals?aid=" + a.id; } }, "Отметки за периоды"));
@@ -1085,7 +1095,7 @@
       var sum = h("div", { class: "sumline" });
       var calc = function () {
         var vals = J.lessons.map(function (l) { return J.marks[l.id + "_" + s.id]; }).filter(Boolean).concat((J.extracts || {})[s.id] || []);
-        var pts = vals.filter(function (v) { return /^\d+$/.test(v); }).map(Number);
+        var pts = ptsOf(vals);
         var avg = pts.length ? (pts.reduce(function (x, y) { return x + y; }, 0) / pts.length) : null;
         clear(sum);
         sum.appendChild(h("span", null, "Отметок: " + pts.length));
@@ -1130,7 +1140,14 @@
     function renderStudents(area) {
     if (!J.students.length) { area.appendChild(h("div", { class: "card muted" }, "В классе (группе) нет учащихся.")); return; }
     var lessons = J.lessons;
+    var showPc = !!(J.pcs && J.pcs.show);
+    var pcOf = function (sid) {
+      var p = (J.pcs.seats || {})[sid] || "", ov = [];
+      lessons.forEach(function (l) { var x = (J.pcs.lesson || {})[l.id + "_" + sid]; if (x && x !== p) ov.push(fmtDate(l.date) + " — " + x); });
+      return { pc: p, ov: ov };
+    };
     var tr = h("tr", null, h("th", { class: "num" }, "№"), h("th", { class: "nm" }, "Учащийся"),
+      showPc ? h("th", { class: "n pc-col", title: "Номер ПК (постоянная рассадка). Щёлкните, чтобы изменить рассадку" }, "ПК") : null,
       lessons.map(function (l) {
         var d = l.date.split("-");
         return h("th", { class: "ld" + (l.work_type ? " kr" : "") + (l.sub_teacher ? " subl" : ""), title: (l.topic || "") + (l.work_type ? " [" + l.work_type + "]" : "") + (l.homework ? "\nД/з: " + l.homework : "") + (l.sub_teacher ? "\nЗамена: " + l.sub_teacher : ""),
@@ -1146,7 +1163,7 @@
       var sumCells = { cnt: h("td", { class: "sum" }), avg: h("td", { class: "sum" }), abs: h("td", { class: "sum" }), sug: h("td", { class: "sum" }) };
       var recalc = function () {
         var vals = lessons.map(function (l) { return J.marks[l.id + "_" + s.id]; }).filter(Boolean).concat((J.extracts || {})[s.id] || []);
-        var pts = vals.filter(function (v) { return /^\d+$/.test(v); }).map(Number);
+        var pts = ptsOf(vals);
         sumCells.cnt.textContent = pts.length || "";
         var avg = pts.length ? pts.reduce(function (x, y) { return x + y; }, 0) / pts.length : null;
         sumCells.avg.textContent = avg === null ? "" : avg.toFixed(2).replace(".", ",");
@@ -1178,15 +1195,22 @@
       var fin = (J.finals[s.id + "_" + (J.period ? J.period.kind : "")] || {}).value || "";
       var finInp = h("input", { value: fin, class: lvClass(fin), disabled: !edit || !J.period || !!s.left, title: "Отметка за период — сохраняется в «Итоговые отметки»" });
       finInp.addEventListener("change", safe(async function () {
-        await POST("/api/finals", { items: [{ assignment_id: a.id, student_id: s.id, kind: J.period.kind, value: finInp.value }] });
+        var fr = await POST("/api/finals", { items: [{ assignment_id: a.id, student_id: s.id, kind: J.period.kind, value: finInp.value }] });
+        if (fr.saved && fr.saved[0]) finInp.value = fr.saved[0].value || "";
         toast("Отметка за период сохранена"); finInp.className = lvClass(finInp.value);
       }));
       recalc();
-      rows.push(h("tr", { class: s.left ? "left" : "" }, h("td", { class: "num" }, ri + 1), h("td", { class: "nm", title: s.name + (s.pe_group ? " · физкультура: " + s.pe_group : "") + (s.left ? " · выбыл" + (s.date_out ? " " + fmtShort(s.date_out) : "") : "") }, s.name, J.multi_class && s.class ? h("small", { class: "muted", style: { marginLeft: "6px" } }, s.class) : null, s.left ? h("small", { class: "muted", style: { marginLeft: "6px" } }, "(выбыл)") : null), cells,
+      var pcCell = null;
+      if (showPc) {
+        var pi = pcOf(s.id);
+        pcCell = h("td", { class: "c pc-col" + (pi.ov.length ? " pc-ov" : ""), title: (pi.pc ? "ПК: " + pi.pc : "ПК не назначен") + (pi.ov.length ? "\nНа отдельных уроках:\n" + pi.ov.join("\n") : ""),
+          onclick: function () { if (PCS && (J.can_edit || subOnly)) PCS.seatDialog(J, reload, null, canLesson); } }, pi.pc + (pi.ov.length ? "*" : ""));
+      }
+      rows.push(h("tr", { class: s.left ? "left" : "" }, h("td", { class: "num" }, ri + 1), h("td", { class: "nm", title: s.name + (s.pe_group ? " · физкультура: " + s.pe_group : "") + (s.left ? " · выбыл" + (s.date_out ? " " + fmtShort(s.date_out) : "") : "") }, s.name, J.multi_class && s.class ? h("small", { class: "muted", style: { marginLeft: "6px" } }, s.class) : null, s.left ? h("small", { class: "muted", style: { marginLeft: "6px" } }, "(выбыл)") : null), pcCell, cells,
         monthMode ? null : sumCells.cnt, monthMode ? null : sumCells.avg, sumCells.abs, monthMode ? null : sumCells.sug, monthMode ? null : h("td", { class: "fin c" }, finInp)));
     });
     area.appendChild(h("div", { class: "tw", style: { maxHeight: "70vh" } }, h("table", { class: "jr" }, h("thead", null, tr), h("tbody", null, rows))));
-    area.appendChild(h("div", { class: "hint" }, "Ввод: 1–" + scaleMax() + ", н (отсутствовал), зач, незач, осв. Причина пропуска: нб — по болезни, ну — по уважительной, нн — без уважительной (классный руководитель может указать причину за весь день). Перемещение — стрелки, Enter — вниз. Щелчок по дате — тема урока, д/з, вид работы. ",
+    area.appendChild(h("div", { class: "hint" }, "Ввод: 1–" + scaleMax() + (a.dual ? ", двойная отметка 9/8 (можно 9.8 или 9,8)" : "") + ", н (отсутствовал), зач, незач, осв. Причина пропуска: нб — по болезни, ну — по уважительной, нн — без уважительной (классный руководитель может указать причину за весь день). Перемещение — стрелки, Enter — вниз. Щелчок по дате — тема урока, д/з, вид работы. ",
       "«Расч.» — предварительная отметка за период (среднее арифметическое, математическое округление; минимум отметок — " + S.me.rules.min_marks_quarter + ", при 1 ч/нед — " + S.me.rules.min_marks_quarter_1h + ")."));
     if (!lessons.length) area.appendChild(h("div", { class: "card muted", style: { marginTop: "10px" } }, monthMode ? "В этом месяце ещё нет занятий. Нажмите «+ Урок»." : "В этом периоде ещё нет уроков. Нажмите «+ Урок»."));
     }
@@ -1313,7 +1337,7 @@
 
   // ===================================================================== ведомость класса (ввод отметок за период)
   function calcStats(vals) {
-    var pts = vals.filter(isPointStr).map(Number);
+    var pts = ptsOf(vals);
     if (!pts.length) return { n: 0, avg: "", kz: "", sou: "", level: "" };
     var sum = 0, good = 0, sou = 0, mn = scaleMax(), W = S.me.sou_weights || {};
     pts.forEach(function (p) { sum += p; if (p >= S.me.rules.kz_min_point) good++; sou += (W[p] || 0); if (p < mn) mn = p; });
@@ -1447,9 +1471,10 @@
       var a = F.assignment;
       var pkinds = F.kinds.filter(function (k) { return /^[qh]\d$/.test(k.kind); }).map(function (k) { return k.kind; });
       var edit = F.can_edit;
-      var tb = h("div", { class: "bar" }, h("b", null, a.class_name + " · " + a.subject + (a.group_name ? " (" + a.group_name + ")" : "")), h("span", { class: "muted" }, a.teacher), h("span", { class: "sp" }));
+      var tb = h("div", { class: "bar" }, h("b", null, a.class_name + " · " + a.subject + (a.group_name ? " (" + a.group_name + ")" : "")), h("span", { class: "muted" }, a.teacher),
+        a.eval_type === "points" && F.can_dual ? dualToggle(a, load) : (a.dual ? h("span", { class: "pill" }, "двойные отметки 9/8") : null), h("span", { class: "sp" }));
       if (edit) {
-        var ks = sel(F.kinds.filter(function (k) { return /^[qh]\d$|^year$/.test(k.kind); }).map(function (k) { return [k.kind, k.name]; }), pkinds[0]);
+        var ks = sel(F.kinds.filter(function (k) { return /^[qh]\d$|^year$|^final$/.test(k.kind); }).map(function (k) { return [k.kind, k.name]; }), pkinds[0]);
         tb.appendChild(ks);
         tb.appendChild(h("button", { onclick: safe(async function () {
           var items = [];
@@ -1463,7 +1488,7 @@
         }) }, "Заполнить расчётными"));
       }
       area.appendChild(tb);
-      var thr = h("tr", null, h("th", null, "№"), h("th", null, "Учащийся"), F.kinds.map(function (k) { return h("th", { class: "n" }, k.name + (k.locked ? " 🔒" : "")); }));
+      var thr = h("tr", null, h("th", null, "№"), h("th", null, "Учащийся"), F.kinds.map(function (k) { return h("th", { class: "n" }, k.name, k.locked ? SG.ico("lock", "ml") : null); }));
       var rows = F.rows.map(function (r, i) {
         return h("tr", null, h("td", { class: "n" }, i + 1), h("td", null, r.name), F.kinds.map(function (k) {
           var cur = r.finals[k.kind] || {};
@@ -1472,7 +1497,8 @@
             disabled: !edit || (k.locked && !F.is_admin), placeholder: sg && sg.value ? sg.value : "" });
           var exc = h("input", { type: "checkbox", checked: !!cur.excused, title: "н/а по уважительной причине (подтверждено документально)", disabled: !edit });
           var save = safe(async function () {
-            await POST("/api/finals", { items: [{ assignment_id: a.id, student_id: r.id, kind: k.kind, value: inp.value, excused: exc.checked }] });
+            var fr = await POST("/api/finals", { items: [{ assignment_id: a.id, student_id: r.id, kind: k.kind, value: inp.value, excused: exc.checked }] });
+            if (fr.saved && fr.saved[0]) inp.value = fr.saved[0].value || "";
             inp.className = lvClass(inp.value); exc.style.display = inp.value.toLowerCase().indexOf("н") === 0 ? "" : "none";
             if (/^[qh]\d$/.test(k.kind)) load();
           });
@@ -1485,7 +1511,8 @@
       area.appendChild(h("div", { class: "tw" }, h("table", { class: "t" }, h("thead", null, thr), h("tbody", null, rows))));
       area.appendChild(h("div", { class: "hint" }, "Серым в пустой ячейке показана расчётная отметка (наведите курсор — среднее и количество отметок). ",
         "Годовая: среднее арифметическое отметок за четверти с математическим округлением; н/а по уважительной причине (флажок) не учитывается, ",
-        S.me.rules.unexcused_na_as_zero ? "н/а без уважительной причины приравнивается к 0. " : "", "Допустимо: 1–10, зач., незач., осв., н/а, н/и."));
+        S.me.rules.unexcused_na_as_zero ? "н/а без уважительной причины приравнивается к 0. " : "", "Итоговая: среднее арифметическое годовой и экзаменационной отметок (двойная отметка — две отметки). ",
+        "Допустимо: 1–" + scaleMax() + (a.dual ? ", двойная отметка 9/8 (9.8, 9,8)" : "") + ", зач., незач., осв., н/а, н/и."));
     });
     load();
   };
@@ -2442,7 +2469,8 @@
         { k: "min_marks_quarter_1h", label: "…если предмет 1 час в неделю", type: "number" },
         { k: "kz_min_point", label: "«Качество знаний»: доля отметок не ниже (балл)", type: "number" },
         { k: "unexcused_na_as_zero", label: "н/а без уважительной причины = 0 при расчёте годовой", type: "check" },
-        { k: "show_left_students", label: "Показывать выбывших учащихся в журналах (серым, без возможности ввода отметок)", type: "check", wide: true }], r);
+        { k: "show_left_students", label: "Показывать выбывших учащихся в журналах (серым, без возможности ввода отметок)", type: "check", wide: true },
+        { k: "pc_numbers", label: "Учёт номеров ПК учащихся (рассадка в компьютерных классах, столбец «ПК» в журнале)", type: "check", wide: true, def: true }], r);
       $main.appendChild(h("div", { class: "card" }, f, h("div", { class: "bar", style: { marginTop: "12px" } }, h("button", { class: "pri", onclick: safe(async function () {
         var rv = f.values(); rv.grade_scale = Number(rv.grade_scale);
         await PUT("/api/rules", rv); S.me = await GET("/api/me"); toast("Сохранено"); route();
@@ -3255,7 +3283,7 @@
 
   async function dutyBanner(area) {
     var d = await GET("/api/duty/today");
-    if (d.text) area.appendChild(h("div", { class: "card", style: { background: "#fff8e1", borderColor: "#ffd54a", fontWeight: "600" } }, "🧹 " + d.text));
+    if (d.text) area.appendChild(h("div", { class: "card", style: { background: "#fff8e1", borderColor: "#ffd54a", fontWeight: "600" } }, SG.ico("flag", "mr"), d.text));
   }
 
   // «Свободный кабинет прямо сейчас»
@@ -3306,11 +3334,12 @@
       h("thead", null, h("tr", null, ["ID", "Название", "Кратко", "Вместимость", "Тип", ""].map(function (x) { return h("th", null, x); }))),
       h("tbody", null, D.items.length ? D.items.map(function (r) {
         return h("tr", { class: r.active ? "" : "muted" }, h("td", { class: "n" }, r.id), h("td", null, r.name), h("td", null, r.short), h("td", { class: "n" }, r.capacity || ""), h("td", null, r.kind_name),
-          h("td", null, D.can_edit ? [h("button", { onclick: function () { dlg(r); } }, "Изменить"), " ", h("button", { class: "danger", onclick: safe(async function () {
+          h("td", null, PCS && S.me.rules.pc_numbers !== false ? [h("button", { title: "План кабинета: расстановка ПК, столов, доски — для рассадки учащихся", onclick: function () { PCS.planDialog(r, route); } }, SG.ico("display", "mr"), r.has_plan ? "План" : (D.can_edit ? "Нарисовать план" : "План")), " "] : null,
+            D.can_edit ? [h("button", { onclick: function () { dlg(r); } }, "Изменить"), " ", h("button", { class: "danger", onclick: safe(async function () {
             if (!confirmBox("Удалить кабинет «" + r.name + "»? В сетке расписания останется его текстовое название.")) return; await DEL("/api/classrooms/" + r.id); route();
           }) }, "Удалить")] : null));
       }) : h("tr", null, h("td", { colspan: 6, class: "muted" }, "Кабинетов пока нет. Добавьте их здесь или загрузите расписание из aSc — кабинеты добавятся автоматически.")))),
-      h("div", { class: "hint" }, "В сетке расписания кабинет выбирается из этого списка (можно набирать название для поиска).")));
+      h("div", { class: "hint" }, "В сетке расписания кабинет выбирается из этого списка (можно набирать название для поиска). Кнопка «План» — визуальная схема кабинета с компьютерами: по ней учителя рассаживают учащихся по ПК.")));
   }
 
   // дежурство классов
@@ -3550,6 +3579,18 @@
     draw();
   };
 
+  var PCS = window.SG_PCS ? window.SG_PCS({ h: h, clear: clear, toast: toast, GET: GET, PUT: PUT, safe: safe, sel: sel, field: field, confirmBox: confirmBox }) : null;
+  function dualToggle(a, reload) {
+    var cb = h("input", { type: "checkbox", checked: !!a.dual });
+    cb.onchange = safe(async function () {
+      var on = cb.checked;
+      if (!on && !confirmBox("Выключить двойные отметки по предмету «" + a.subject + "»? Уже выставленные двойные отметки сохранятся и будут учитываться в расчётах, новые ставить будет нельзя.")) { cb.checked = true; return; }
+      var r = await PUT("/api/assignments/" + a.id + "/dual", { dual: on });
+      toast(on ? "Двойные отметки включены: вводите 9/8, 9.8 или 9,8" : "Двойные отметки выключены" + (r.kept ? " (сохранено выставленных: " + r.kept + ")" : ""));
+      if (reload) reload();
+    });
+    return h("label", { class: "pill", title: "Разрешить двойные отметки (например, 9/8) по этому предмету. В расчётах — две отметки. Переключают администратор, заместитель директора, классный руководитель" }, cb, " двойные отметки 9/8");
+  }
   if (window.SG_PULSE) window.SG_PULSE({ S: S, h: h, clear: clear, toast: toast, GET: GET, POST: POST, PUT: PUT, DEL: DEL, safe: safe, sel: sel, field: field,
     modal: modal, head: head, setParams: setParams, ROUTES: ROUTES, confirmBox: confirmBox, getMain: function () { return $main; } });
   boot();

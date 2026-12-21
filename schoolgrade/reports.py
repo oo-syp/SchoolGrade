@@ -303,7 +303,7 @@ def class_students_report(db, class_id, kind):
     for i, s in enumerate(studs):
         vals = [fm.get((s["id"], sb["subject_id"]), "") for sb in subs]
         st = G.stats(vals, rl)
-        pts = [int(v) for v in vals if G.is_point(v)]
+        pts = G.expand(vals)
         rows.append([i + 1, fio(s), st["count"], fmt(st["avg"], 2), fmt(st["kz"]), fmt(st["sou"]),
                      G.level_name(G.student_level(vals)), st["other"][G.NOT_ATT],
                      min(pts) if pts else "", max(pts) if pts else ""])
@@ -338,7 +338,7 @@ def school_summary(db, year_id, kind):
         for s in studs:
             sv = [v for (sid, _), v in fm.items() if sid == s["id"]]
             lv = G.student_level(sv)
-            if lv == "high" and all(G.is_point(v) or v in (G.PASS, G.EXEMPT, G.NOT_STUDIED) for v in sv):
+            if lv == "high" and all(G.has_points(v) or v in (G.PASS, G.EXEMPT, G.NOT_STUDIED) for v in sv):
                 ex += 1
             if G.NOT_ATT in sv or lv == "low":
                 bad += 1
@@ -559,10 +559,10 @@ def lists_report(db, year_id, kind):
         for s in class_students(db, c["id"]):
             items = [(subs.get(subj, ""), v) for (sid, subj), v in fm.items() if sid == s["id"]]
             vals = [v for _, v in items]
-            pts = [int(v) for v in vals if G.is_point(v)]
+            pts = G.expand(vals)
             name = [class_name(c), fio(s)]
             nas = [n for n, v in items if v == G.NOT_ATT]
-            lows = ["{} ({})".format(n, v) for n, v in items if G.is_point(v) and int(v) <= low_max]
+            lows = ["{} ({})".format(n, v) for n, v in items if G.has_points(v) and min(G.points(v)) <= low_max]
             if nas:
                 groups["na"].append(name + [", ".join(nas)])
             if lows:
@@ -574,8 +574,8 @@ def lists_report(db, year_id, kind):
                 elif mn >= suf_min:
                     groups["suf"].append(name + [""])
                 if mid:
-                    c56 = [n for n, v in items if G.is_point(v) and mid[0] <= int(v) <= mid[1]]
-                    if len(c56) == 1 and all(int(v) >= suf_min for v in vals if G.is_point(v) and not (mid[0] <= int(v) <= mid[1])):
+                    c56 = [n for n, v in items for p in G.points(v) if mid[0] <= p <= mid[1]]
+                    if len(c56) == 1 and all(p >= suf_min for p in pts if not (mid[0] <= p <= mid[1])):
                         groups["one56"].append(name + [c56[0]])
     def rg(a, b):
         return str(a) if a == b else "{}–{}".format(a, b)
@@ -786,7 +786,7 @@ def accumulation(db, year_id, kind, assignments, journal_on, stale_days=14, toda
             if started and expect > 0:
                 few = []
                 for s in studs:
-                    pts = [v for v in cur.get(s["id"], []) if G.is_point(v)]
+                    pts = G.expand(cur.get(s["id"], []))
                     if len(pts) < expect:
                         few.append("%s — %d" % (fio(s), len(pts)))
                 if few:
@@ -812,10 +812,11 @@ def accumulation(db, year_id, kind, assignments, journal_on, stale_days=14, toda
             dev = []
             for s in studs:
                 f = fin.get(s["id"])
-                pts = [int(v) for v in cur.get(s["id"], []) if G.is_point(v)]
-                if f and G.is_point(f["value"]) and len(pts) >= 2:
+                pts = G.expand(cur.get(s["id"], []))
+                fp = G.points(f["value"]) if f else []
+                if fp and len(pts) >= 2:
                     avg = sum(pts) / float(len(pts))
-                    if abs(int(f["value"]) - avg) > 1.0:
+                    if any(abs(x - avg) > 1.0 for x in fp):
                         dev.append("%s — %s при среднем %s" % (fio(s), f["value"], fmt(avg, 2)))
             if dev:
                 rows.append([cname, subj, teacher, "Отметка за период расходится со средним баллом текущих более чем на 1", len(dev), "; ".join(dev)])
@@ -896,7 +897,7 @@ def report_cards(db, class_id, kinds=None, student_ids=None):
             rows.append({"subject": a["subject"], "marks": marks})
         avg = {}
         for k in kinds:
-            pts = [int(r["marks"][k]) for r in rows if G.is_point(r["marks"][k])]
+            pts = G.expand(r["marks"][k] for r in rows)
             avg[k] = fmt(sum(pts) / float(len(pts)), 1) if pts else ""
         ab = {}
         for k in kinds:
@@ -1010,10 +1011,10 @@ def builder_report(db, year_id, rtype, class_ids, subject_ids, date_from, date_t
         sql += " AND l.date<=?"
         args.append(date_to)
     data = db.q(sql, args)
-    marks = [r for r in data if G.is_point(r["value"])]
+    marks = [r for r in data if G.has_points(r["value"])]
 
     def avg(vals):
-        pts = [int(v) for v in vals]
+        pts = G.expand(vals)
         return round(sum(pts) / float(len(pts)), 2) if pts else None
 
     scols = sorted(subs, key=lambda i: (subs[i]["sort"] if subs[i].get("sort") is not None else 0, subs[i]["name"]))
@@ -1071,7 +1072,7 @@ def builder_report(db, year_id, rtype, class_ids, subject_ids, date_from, date_t
         rows = []
         for c in cids:
             for i in scols:
-                v = [int(r["value"]) for r in marks if r["class_id"] == c and r["subject_id"] == i]
+                v = G.expand(r["value"] for r in marks if r["class_id"] == c and r["subject_id"] == i)
                 if not v:
                     continue
                 rows.append([class_name(classes[c]), subs[i]["name"]] + [v.count(p) or "" for p in range(1, G.MAX + 1)] + [len(v)])
@@ -1177,7 +1178,7 @@ def class_summary(db, class_id, kind, deviation=2, use_calc=True, dev_dir="both"
     pupils = []
     for i, s in enumerate(studs):
         vals = [("" if sb["subject_id"] in skip else fm.get((s["id"], sb["subject_id"]), "")) for sb in subs]
-        pts = [int(v) for v in vals if G.is_point(v)]
+        pts = G.expand(vals)
         st = G.stats(vals, rl)
         avg = (sum(pts) / float(len(pts))) if pts else None
         rnd = min(pts) if pts else None   # группировка — по самой низкой отметке учащегося за период
@@ -1185,13 +1186,17 @@ def class_summary(db, class_id, kind, deviation=2, use_calc=True, dev_dir="both"
         odd = []
         if len(pts) >= 3 and deviation:
             for j, v in enumerate(vals):
-                if not G.is_point(v):
+                if not G.has_points(v):
                     continue
-                others = [int(x) for k, x in enumerate(vals) if k != j and G.is_point(x)]
+                others = G.expand(x for k, x in enumerate(vals) if k != j)
+                if not others:
+                    continue
                 oavg = sum(others) / float(len(others))
-                d = int(v) - oavg
-                if (d <= -deviation) or (dev_dir == "both" and d >= deviation):
-                    odd.append((j, int(v), oavg, d))
+                for pv in G.points(v):
+                    d = pv - oavg
+                    if (d <= -deviation) or (dev_dir == "both" and d >= deviation):
+                        odd.append((j, v, oavg, d))
+                        break
         pupils.append({"s": s, "vals": vals, "pts": pts, "avg": avg, "rnd": rnd, "st": st, "odd": odd})
         odd_txt = "; ".join("{} {} (при СБ {})".format(subs[j]["short"] or subs[j]["subject"], v, fmt(round(o, 1)))
                             for j, v, o, d in odd)

@@ -13,6 +13,7 @@
 вынесены в настройки программы, чтобы их можно было привести в соответствие
 с новой редакцией документов без изменения кода.
 """
+import re
 from decimal import Decimal, ROUND_HALF_UP
 
 # ---------------------------------------------------------------- отметки
@@ -91,6 +92,7 @@ DEFAULT_RULES = {
     "unexcused_na_as_zero": True,    # н/а без уважительной причины = 0 при расчёте годовой
     "period_scheme": "quarters",     # quarters | halves
     "grade_scale": 10,               # 1.6.2: 10 — десятибалльная (РБ), 5 — пятибалльная (РФ)
+    "pc_numbers": True,              # 1.7.4: учёт номеров ПК учащихся (рассадка в кабинете)
 }
 
 
@@ -119,9 +121,50 @@ def kz_threshold(rules):
     return min(max(v, 1), MAX)
 
 
-def normalize(value, kind="final"):
+# 1.7.4: двойная отметка «9/8» (две отметки в одной клетке). Вводится как 9/8, 9.8 или 9,8.
+DUAL_RE = re.compile(r"^(\d{1,2})\s*[/.\\]\s*(\d{1,2})$")
+
+
+def parse_dual(v):
+    """'9/8' -> (9, 8); None, если это не двойная отметка в пределах шкалы."""
+    m = DUAL_RE.match(str(v or "").strip().replace(",", "."))
+    if not m:
+        return None
+    a, b = int(m.group(1)), int(m.group(2))
+    if 1 <= a <= MAX and 1 <= b <= MAX:
+        return a, b
+    return None
+
+
+def is_dual(v):
+    return isinstance(v, str) and "/" in v and v.count("/") == 1 and parse_dual(v) is not None
+
+
+def points(v):
+    """Баллы, которые даёт значение: «7» -> [7], «9/8» -> [9, 8], прочее -> []."""
+    if is_point(v):
+        return [int(v)]
+    if is_dual(v):
+        return list(parse_dual(v))
+    return []
+
+
+def expand(values):
+    """Все баллы набора значений; двойная отметка считается как две отметки."""
+    out = []
+    for v in values:
+        out += points(v)
+    return out
+
+
+def has_points(v):
+    return bool(points(v))
+
+
+def normalize(value, kind="final", dual=False):
     """Привести введённое значение к каноническому виду.
     kind: current (текущая), final (итоговая), behavior (поведение).
+    dual — по предмету разрешены двойные отметки (9/8, 9.8, 9,8 -> «9/8»).
     Возвращает строку или '' (очистить). Бросает ValueError при ошибке."""
     if value is None:
         return ""
@@ -144,9 +187,17 @@ def normalize(value, kind="final"):
     allowed = SPECIAL_CURRENT if kind == "current" else SPECIAL_FINAL
     if canon in allowed:
         return canon
+    if DUAL_RE.match(v):
+        d = parse_dual(v)
+        if not dual:
+            raise ValueError("Двойные отметки (например, 9/8) по этому предмету не включены")
+        if not d:
+            raise ValueError("Двойная отметка: каждая часть от 1 до {}".format(MAX))
+        return "%d/%d" % d
+    extra = ", двойная 9/8" if dual else ""
     if kind == "current":
-        raise ValueError("Отметка: 1–{}, «н», «зач.», «незач.», «осв.»".format(MAX))
-    raise ValueError("Отметка: 1–{}, «зач.», «незач.», «осв.», «н/а», «н/и»".format(MAX))
+        raise ValueError("Отметка: 1–{}{}, «н», «зач.», «незач.», «осв.»".format(MAX, extra))
+    raise ValueError("Отметка: 1–{}{}, «зач.», «незач.», «осв.», «н/а», «н/и»".format(MAX, extra))
 
 
 def is_point(v):
@@ -178,7 +229,7 @@ def suggest_period_mark(current_values, hours_per_week=None, rules=None):
     """Предложить отметку за четверть (полугодие) по текущим отметкам.
     Возвращает dict: value, avg, count, reason."""
     rules = dict(DEFAULT_RULES, **(rules or {}))
-    pts = [int(v) for v in current_values if is_point(v)]
+    pts = expand(current_values)
     specials = [v for v in current_values if v in (PASS, FAIL, EXEMPT)]
     need = rules["min_marks_quarter_1h"] if (hours_per_week and float(hours_per_week) <= 1) \
         else rules["min_marks_quarter"]
@@ -205,8 +256,8 @@ def suggest_year_mark(period_marks, rules=None):
     vals = [m.get("value") or "" for m in period_marks]
     for m in period_marks:
         v = m.get("value") or ""
-        if is_point(v):
-            nums.append(int(v))
+        if has_points(v):
+            nums += points(v)
         elif v == NOT_ATT and not m.get("excused") and rules["unexcused_na_as_zero"]:
             nums.append(0)
     if nums:
@@ -228,6 +279,16 @@ def suggest_year_mark(period_marks, rules=None):
     return {"value": NOT_ATT, "avg": None, "reason": "нет отметок в баллах"}
 
 
+def suggest_final_mark(year, exam):
+    """1.7.4: итоговая отметка по годовой и экзаменационной — среднее арифметическое всех баллов
+    (двойная отметка — две отметки) с математическим округлением. Пример: 8 и 8/9 -> (8+8+9)/3 = 8,33 -> 8."""
+    pts = expand([year or "", exam or ""])
+    if not points(year or "") or not points(exam or ""):
+        return None
+    avg = sum(pts) / float(len(pts))
+    return {"value": str(round_math(avg)), "avg": round(avg, 2), "count": len(pts), "reason": ""}
+
+
 def stats(values, rules=None):
     """Показатели по набору отметок: количество по баллам и уровням,
     средний балл, КЗ %, СОУ %, количество н/а, зач. и т.д."""
@@ -235,8 +296,9 @@ def stats(values, rules=None):
     by_point = {i: 0 for i in range(1, MAX + 1)}
     other = {PASS: 0, FAIL: 0, EXEMPT: 0, NOT_ATT: 0, NOT_STUDIED: 0}
     for v in values:
-        if is_point(v):
-            by_point[int(v)] += 1
+        if has_points(v):
+            for p in points(v):
+                by_point[p] += 1
         elif v in other:
             other[v] += 1
     n = sum(by_point.values())
@@ -259,7 +321,7 @@ def stats(values, rules=None):
 
 def student_level(values):
     """Уровень учащегося — по самой низкой отметке (как в «Старт ШКОЛА»)."""
-    pts = [int(v) for v in values if is_point(v)]
+    pts = expand(values)
     if not pts:
         return None
     return level_of(min(pts))

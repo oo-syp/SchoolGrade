@@ -653,7 +653,7 @@ def rep_risk(req):
         need_n = rl["min_marks_quarter_1h"] if float(a["hours"] or 1) <= 1 else rl["min_marks_quarter"]
         for s in R.assignment_students(db(), a):
             vals = marks.get(s["id"], [])
-            pts = [int(v) for v in vals if G.is_point(v)]
+            pts = G.expand(vals)
             absn = sum(1 for v in vals if v == G.ABSENT)
             avg = sum(pts) / float(len(pts)) if pts else None
             prog = int(avg + 0.5 + 1e-9) if avg is not None else None

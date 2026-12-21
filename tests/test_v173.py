@@ -2,6 +2,7 @@
 """SchoolGrade 1.7.3: импорт сотрудников (учителей) из Excel/CSV."""
 import base64
 import os
+import tempfile
 import sys
 import unittest
 
@@ -122,7 +123,7 @@ class StaffImport(unittest.TestCase):
             fc.value.set_files(path)
             page.wait_for_selector("text=будет добавлен")
             self.assertIn("Новых: 2", page.inner_text(".modal"))
-            page.screenshot(path="/tmp/claude-0/-home-claude/2b35a239-9e3b-533e-990b-4b426b786a6f/scratchpad/staffimp.png")
+            page.screenshot(path=os.path.join(tempfile.gettempdir(), "staffimp.png"))
             page.click(".modal button.pri:has-text('Импортировать')")
             page.wait_for_selector("text=Тестова Вера")
             br.close()

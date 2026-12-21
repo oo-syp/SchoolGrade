@@ -165,30 +165,39 @@ def stage(zip_path, app, target_exe, min_size=MIN_EXE_SIZE):
     return new
 
 
-def make_script(exe, new, pid, stop_cmds=(), start_cmds=(), log=None, tries=120):
+def make_script(exe, new, pid, stop_cmds=(), start_cmds=(), log=None, tries=120, marker=None, ppid=None):
     """Текст .bat: подождать выхода программы, подменить exe, запустить заново.
 
     stop_cmds/start_cmds — команды остановки и запуска службы или задания планировщика (если настроен автозапуск);
-    тогда скрипт запускают с правами администратора."""
+    тогда скрипт запускают с правами администратора.
+    marker — файл, который скрипт создаёт сразу после старта: по нему программа узнаёт, что обновление пошло.
+    ppid — процесс-загрузчик PyInstaller (onefile): exe занят и им, поэтому ждём выхода обоих процессов."""
     q = lambda s: '"%s"' % s
     log = log or (exe + ".update.log")
     lines = ["@echo off", "chcp 65001 >nul", "setlocal",
              "set EXE=%s" % q(exe), "set NEW=%s" % q(new), "set LOG=%s" % q(log),
-             "echo [%%date%% %%time%%] update started > %LOG%"]
+             "echo [%date% %time%] update started >> %LOG%"]
+    if marker:
+        lines.append("echo started> %s" % q(marker))
     for c in stop_cmds:
         lines.append("%s >> %%LOG%% 2>&1" % c)
+    pids = [p for p in (pid, ppid) if p]
+    for k, p in enumerate(pids):
+        lines += [
+            "set /a N=0",
+            ":wait%d" % k,
+            'tasklist /FI "PID eq %d" 2>nul | find "%d" >nul' % (p, p),
+            "if not errorlevel 1 (",
+            "  set /a N+=1",
+            "  if %%N%% GEQ %d goto fail" % tries,
+            "  ping -n 2 127.0.0.1 >nul",
+            "  goto wait%d" % k,
+            ")",
+        ]
     lines += [
         "set /a N=0",
-        ":wait",
-        'tasklist /FI "PID eq %d" 2>nul | find "%d" >nul' % (pid, pid),
-        "if not errorlevel 1 (",
-        "  set /a N+=1",
-        "  if %%N%% GEQ %d goto fail" % tries,
-        "  ping -n 2 127.0.0.1 >nul",
-        "  goto wait",
-        ")",
-        "set /a N=0",
         ":swap",
+        "if not exist %NEW% goto done",
         "move /Y %NEW% %EXE% >> %LOG% 2>&1",
         "if not errorlevel 1 goto ok",
         "set /a N+=1",
@@ -206,8 +215,39 @@ def make_script(exe, new, pid, stop_cmds=(), start_cmds=(), log=None, tries=120)
     for c in start_cmds:
         lines.append("%s >> %%LOG%% 2>&1" % c)
     lines.append('start "" %EXE%')
+    lines.append("echo [%date% %time%] program started >> %LOG%")
+    lines.append(":done")
     lines.append('(goto) 2>nul & del /F /Q "%~f0"')
     return "\r\n".join(lines) + "\r\n"
+
+
+def loader_pid():
+    """PID процесса-загрузчика PyInstaller (onefile), если родитель — тот же exe; иначе None.
+
+    В режиме «один файл» exe запущен дважды: загрузчик распаковывает Python во временную папку и ждёт дочерний процесс.
+    Файл exe занят обоими процессами, поэтому скрипт обновления должен дождаться выхода и загрузчика."""
+    if not (IS_WIN and getattr(sys, "frozen", False)):
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+        ppid = os.getppid()
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.OpenProcess.restype = wintypes.HANDLE
+        h = k32.OpenProcess(0x1000, False, ppid)          # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:
+            return None
+        try:
+            buf = ctypes.create_unicode_buffer(1024)
+            size = wintypes.DWORD(1024)
+            if not k32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)):
+                return None
+            same = os.path.normcase(os.path.abspath(buf.value)) == os.path.normcase(os.path.abspath(sys.executable))
+            return ppid if same else None
+        finally:
+            k32.CloseHandle(h)
+    except Exception:  # noqa
+        return None
 
 
 def clean_env():
@@ -219,19 +259,105 @@ def clean_env():
     return env
 
 
-def launch(script_text, workdir, elevated=False, runner=None):
-    """Записывает и запускает скрипт отдельным процессом. runner подменяют в тестах."""
+CREATE_BREAKAWAY_FROM_JOB = 0x01000000
+CREATE_NEW_PROCESS_GROUP = 0x00000200
+MARKER = "update_started.flag"
+
+
+def _note(log, text):
+    """Запись в журнал обновления со стороны программы (скрипт дописывает в тот же файл)."""
+    if not log:
+        return
+    try:
+        with open(log, "a", encoding="utf-8") as f:
+            f.write("[%s] %s\n" % (time.strftime("%d.%m.%Y %H:%M:%S"), text))
+    except OSError:
+        pass
+
+
+def _wait_marker(path, timeout):
+    end = time.time() + timeout
+    while time.time() < end:
+        if os.path.exists(path):
+            return True
+        time.sleep(0.2)
+    return os.path.exists(path)
+
+
+def _start_process(path, workdir, breakaway):
+    """Запустить .bat дочерним процессом.
+
+    exe, собранный PyInstaller в один файл, может состоять в задании Windows (job object), которое закрывается вместе
+    с программой и завершает все её дочерние процессы. Флаг CREATE_BREAKAWAY_FROM_JOB выводит cmd.exe из задания;
+    если задание это запрещает, Windows вернёт ошибку, и будет выбран другой способ."""
+    flags = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | (CREATE_BREAKAWAY_FROM_JOB if breakaway else 0)
+    try:
+        subprocess.Popen(["cmd.exe", "/c", path], cwd=workdir, env=clean_env(), close_fds=True, creationflags=flags,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except (OSError, ValueError) as e:
+        raise UpdateError("cmd.exe не запустился: %s" % e)
+
+
+def _start_wmi(path, workdir):
+    """Запуск через WMI (Win32_Process.Create): процесс создаёт служба Windows, он не зависит от программы.
+    PowerShell 2.0 и новее — есть во всех Windows 7–11."""
+    cmd = 'cmd.exe /c ""%s""' % path
+    ps = "$r=([wmiclass]'Win32_Process').Create('%s','%s'); exit $r.ReturnValue" % (cmd.replace("'", "''"), workdir.replace("'", "''"))
+    try:
+        r = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", ps],
+                           cwd=workdir, env=clean_env(), creationflags=CREATE_NO_WINDOW, timeout=30,
+                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
+        raise UpdateError("PowerShell не запустился: %s" % e)
+    if r.returncode != 0:
+        raise UpdateError("WMI вернул код %s" % r.returncode)
+
+
+def _start_via_shell(path, workdir, elevated):
+    """Запуск через оболочку Windows (ShellExecute): процесс создаёт сама система, а не программа."""
+    import ctypes
+    verb = "runas" if elevated else "open"
+    r = ctypes.windll.shell32.ShellExecuteW(None, verb, "cmd.exe", '/c "%s"' % path, workdir, 0)
+    if r <= 32:
+        if elevated:
+            raise UpdateError("Обновление отменено: не получено подтверждение прав администратора.")
+        raise UpdateError("Windows не запустила скрипт обновления (код %d)." % r)
+
+
+def launch(script_text, workdir, elevated=False, runner=None, log=None, marker_timeout=15):
+    """Записывает скрипт и запускает его отдельным процессом; runner подменяют в тестах.
+
+    Возвращает путь к скрипту только после того, как скрипт подтвердил старт (создал файл-маркер). Если подтверждения
+    нет, пробует второй способ запуска, а затем выдаёт UpdateError с путём к скрипту — его можно запустить вручную."""
     path = os.path.join(workdir, "update_%d.bat" % int(time.time()))
+    marker = os.path.join(workdir, MARKER)
     with open(path, "w", encoding="utf-8", newline="") as f:
         f.write(script_text)
     if runner:
         return runner(path, elevated)
+    _rm(marker)
+    tried = []
     if elevated:
-        import ctypes
-        r = ctypes.windll.shell32.ShellExecuteW(None, "runas", "cmd.exe", '/c "%s"' % path, workdir, 0)
-        if r <= 32:
-            raise UpdateError("Обновление отменено: не получено подтверждение прав администратора.")
+        methods = [("shell-runas", lambda: _start_via_shell(path, workdir, True))]
     else:
-        subprocess.Popen(["cmd.exe", "/c", path], cwd=workdir, env=clean_env(), close_fds=True,
-                         creationflags=CREATE_NO_WINDOW | DETACHED_PROCESS)
-    return path
+        methods = [("process-breakaway", lambda: _start_process(path, workdir, True)),
+                   ("wmi", lambda: _start_wmi(path, workdir)),
+                   ("process", lambda: _start_process(path, workdir, False))]
+    for name, fn in methods:
+        _note(log, "запуск скрипта %s (способ: %s)" % (path, name))
+        try:
+            fn()
+        except UpdateError as e:
+            _note(log, "ошибка запуска: %s" % e)
+            tried.append(str(e))
+            if elevated:
+                raise
+            continue
+        wait = marker_timeout * (8 if elevated else 1)       # на запрос UAC пользователю нужно время
+        if MARKER not in script_text or _wait_marker(marker, wait):
+            _note(log, "скрипт подтвердил старт (%s)" % name)
+            _rm(marker)
+            return path
+        _note(log, "скрипт не подтвердил старт за %d с" % wait)
+        tried.append("скрипт не подтвердил старт")
+    raise UpdateError("Скрипт обновления не запустился автоматически. Закройте программу и запустите вручную файл:\n%s" % path)

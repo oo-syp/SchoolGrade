@@ -504,6 +504,8 @@ def api_rules_put(req):
         r["unexcused_na_as_zero"] = bool(d["unexcused_na_as_zero"])
     if "show_left_students" in d:
         r["show_left_students"] = bool(d["show_left_students"])
+    if "pc_numbers" in d:
+        r["pc_numbers"] = bool(d["pc_numbers"])
     db().set_setting("rules", r)
     db().audit(req.user, req.ip, "rules_updated", r)
     return r
@@ -1378,6 +1380,7 @@ def api_journal(req, aid):
             "custom_order": bool(db().val("SELECT 1 FROM journal_order WHERE assignment_id=? LIMIT 1", (aid,))),
             "can_order": can_edit and not bool(p and p["locked"] and not auth.can_admin(req.user)) or auth.can_admin(req.user),
             "marks": marks, "finals": finals, "suggest": sugg, "can_edit": can_edit,
+            "pcs": v174.journal_info(a, lessons), "can_dual": v174.can_toggle_dual(req.user, a),
             "scheme": eff_scheme(a), "extracts": ext, "extract_list": _extract_list(a, p, set(s["id"] for s in studs)),
             "locked": bool(p and p["locked"]) and not auth.can_admin(req.user)}
 
@@ -1539,10 +1542,10 @@ def api_marks(req):
             if a.get("is_attend"):
                 v = G.normalize(raw, "attend")
             else:
-                v = G.normalize(raw, "current")
+                v = G.normalize(raw, "current", dual=bool(a.get("dual")))
             if v != G.ABSENT:
                 reason = ""
-            if v and a["eval_type"] == "pass" and G.is_point(v):
+            if v and a["eval_type"] == "pass" and G.has_points(v):
                 raise ApiError(400, "По предмету «{}» ведётся зачётная система (зач./незач.)".format(a["subject"]))
             if v and a["eval_type"] == "none" and v != G.ABSENT:
                 raise ApiError(400, "По предмету «{}» отметки не выставляются (только пропуски «н»)".format(a["subject"]))
@@ -1593,9 +1596,13 @@ def api_finals(req, aid):
                 vals += extract_values(a, {s["id"]}, p).get(s["id"], [])
                 sugg[k] = G.suggest_period_mark(vals, a["hours"], rl)
         sugg["year"] = G.suggest_year_mark([sf.get(k, {}) for k in pkinds], rl)
+        fin = G.suggest_final_mark(sf.get("year", {}).get("value"), sf.get("exam", {}).get("value"))
+        if fin:
+            sugg["final"] = fin
         rows.append({"id": s["id"], "name": R.fio(s), "finals": sf, "suggest": sugg})
     return {"assignment": a, "kinds": [{"kind": k, "name": n, "locked": bool(periods.get(k, {}).get("locked"))} for k, n in kinds],
-            "rows": rows, "can_edit": auth.can_edit_finals(db(), req.user, aid, a["class_id"]), "is_admin": auth.can_admin(req.user)}
+            "rows": rows, "can_edit": auth.can_edit_finals(db(), req.user, aid, a["class_id"]), "is_admin": auth.can_admin(req.user),
+            "can_dual": v174.can_toggle_dual(req.user, a)}
 
 
 @router.route("POST", "/api/finals")
@@ -1614,8 +1621,8 @@ def api_finals_save(req):
             need(kind in [k for k, _ in G.all_kinds(eff_scheme(a))], "По предмету «{}» аттестация ведётся по {}".format(
                 a["subject"], "четвертям" if eff_scheme(a) == "quarters" else "полугодиям"), 400)
             need(not locked_kind(a["class_id"], kind) or auth.can_admin(req.user), "Период «{}» закрыт".format(G.kind_name(kind)), 400)
-            v = G.normalize(it.get("value"), "final")
-            if v and a["eval_type"] == "pass" and G.is_point(v):
+            v = G.normalize(it.get("value"), "final", dual=bool(a.get("dual")))
+            if v and a["eval_type"] == "pass" and G.has_points(v):
                 raise ApiError(400, "По предмету «{}» ведётся зачётная система".format(a["subject"]))
             if v:
                 db().ex("INSERT INTO final_marks(assignment_id,student_id,kind,value,excused,updated_by,updated_at) VALUES(?,?,?,?,?,?,?) "
@@ -1666,8 +1673,11 @@ def _extract_marks_in(d, student_id, user):
         if isinstance(vals, str):
             vals = re.split(r"[\s,;]+", vals.strip())
         vals = [str(v).strip() for v in vals if str(v).strip()]
-        for v in vals:
-            need(G.is_point(v), "Отметка «{}» по предмету «{}»: допустимы баллы 1–{}".format(v, a["subject"], G.MAX), 400)
+        for k, v in enumerate(vals):
+            if a.get("dual") and G.DUAL_RE.match(v.replace(",", ".")):
+                vals[k] = v = "%d/%d" % (G.parse_dual(v) or (0, 0))
+            need(G.has_points(v), "Отметка «{}» по предмету «{}»: допустимы баллы 1–{}{}".format(
+                v, a["subject"], G.MAX, " или двойная отметка 9/8" if a.get("dual") else ""), 400)
         if vals:
             res.append((a, vals))
     return res
@@ -2718,5 +2728,6 @@ def rep_ktp_progress(req):
 from . import stlink  # noqa: E402,F401
 from . import v14  # noqa: E402,F401
 from . import v15  # noqa: E402,F401
+from . import v174  # noqa: E402,F401
 from . import pulse  # noqa: E402,F401
 from . import staffimport  # noqa: E402,F401

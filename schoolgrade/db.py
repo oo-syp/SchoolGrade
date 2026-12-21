@@ -10,7 +10,7 @@ import sqlite3
 import threading
 import time
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
@@ -107,7 +107,25 @@ CREATE TABLE IF NOT EXISTS assignments (
     group_name TEXT NOT NULL DEFAULT '',
     hours REAL DEFAULT 1, eval_type TEXT NOT NULL DEFAULT 'points',
     scheme TEXT,
+    dual INTEGER NOT NULL DEFAULT 0,          -- 1.7.4: двойные отметки 9/8
+    pc_room_id INTEGER,                       -- 1.7.4: кабинет для рассадки по ПК
     UNIQUE(class_id, subject_id, group_name)
+);
+
+-- 1.7.4: номера ПК учащихся. Постоянная рассадка — по нагрузке (класс + предмет, у подгрупп своя),
+-- на отдельный урок — lesson_pcs (заменяет постоянную на этом уроке). Номер — свободная подпись.
+CREATE TABLE IF NOT EXISTS pc_seats (
+    assignment_id INTEGER NOT NULL REFERENCES assignments(id) ON DELETE CASCADE,
+    student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+    pc TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY(assignment_id, student_id)
+);
+CREATE TABLE IF NOT EXISTS lesson_pcs (
+    lesson_id INTEGER NOT NULL REFERENCES lessons(id) ON DELETE CASCADE,
+    student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+    pc TEXT NOT NULL DEFAULT '',
+    updated_by INTEGER, updated_at TEXT,
+    PRIMARY KEY(lesson_id, student_id)
 );
 
 -- 1.6.2: выписки оценок из санатория, больницы и т. п. (без привязки к дате урока, только период)
@@ -183,7 +201,8 @@ CREATE INDEX IF NOT EXISTS ix_subs_date ON substitutions(date);
 CREATE TABLE IF NOT EXISTS classrooms (
     id INTEGER PRIMARY KEY, name TEXT NOT NULL, short TEXT NOT NULL DEFAULT '',
     capacity INTEGER NOT NULL DEFAULT 0, kind TEXT NOT NULL DEFAULT 'regular',
-    sort INTEGER NOT NULL DEFAULT 100, active INTEGER NOT NULL DEFAULT 1
+    sort INTEGER NOT NULL DEFAULT 100, active INTEGER NOT NULL DEFAULT 1,
+    plan TEXT NOT NULL DEFAULT ''             -- 1.7.4: план кабинета (JSON: размеры, ПК, столы, доска, дверь)
 );
 CREATE TABLE IF NOT EXISTS duty (
     id INTEGER PRIMARY KEY, class_id INTEGER NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
@@ -432,6 +451,13 @@ class Database(object):
             if not has_col("assignments", "scheme"):
                 self.conn.execute("ALTER TABLE assignments ADD COLUMN scheme TEXT")
             self.conn.execute("UPDATE meta SET value='9' WHERE key='schema'")
+        if cur < 10:
+            # 1.7.4: двойные отметки, номера ПК (таблицы pc_seats и lesson_pcs создаёт SCHEMA), план кабинета
+            for t, c, ddl in (("assignments", "dual", "INTEGER NOT NULL DEFAULT 0"), ("assignments", "pc_room_id", "INTEGER"),
+                              ("classrooms", "plan", "TEXT NOT NULL DEFAULT ''")):
+                if not has_col(t, c):
+                    self.conn.execute("ALTER TABLE %s ADD COLUMN %s %s" % (t, c, ddl))
+            self.conn.execute("UPDATE meta SET value='10' WHERE key='schema'")
 
     # ------------------------------------------------------------ helpers
     def q(self, sql, args=()):
