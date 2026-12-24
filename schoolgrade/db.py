@@ -54,6 +54,47 @@ CREATE TABLE IF NOT EXISTS periods (
     UNIQUE(year_id, kind)
 );
 
+CREATE TABLE IF NOT EXISTS notify_state (
+    user_id INTEGER NOT NULL, key TEXT NOT NULL, until REAL, dismissed_sig TEXT,
+    PRIMARY KEY(user_id, key)
+);
+CREATE TABLE IF NOT EXISTS notify_msgs (
+    id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, text TEXT NOT NULL, link TEXT DEFAULT '',
+    from_name TEXT DEFAULT '', created_at TEXT, done INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS student_notes (
+    id INTEGER PRIMARY KEY, student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+    author_id INTEGER, shared INTEGER NOT NULL DEFAULT 0, text TEXT NOT NULL,
+    created_at TEXT, updated_at TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_notes_student ON student_notes(student_id);
+
+-- 2.0: выданные учебники и долги из SchoolLibrary (полный снимок, заменяется целиком)
+CREATE TABLE IF NOT EXISTS library_loans (
+    student_id INTEGER PRIMARY KEY REFERENCES students(id) ON DELETE CASCADE,
+    textbooks TEXT NOT NULL DEFAULT '[]', overdue TEXT NOT NULL DEFAULT '[]'
+);
+
+CREATE TABLE IF NOT EXISTS units (
+    id INTEGER PRIMARY KEY, kind TEXT NOT NULL DEFAULT 'faculty', name TEXT NOT NULL, short TEXT DEFAULT '',
+    sort INTEGER NOT NULL DEFAULT 100, head_staff_id INTEGER, active INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE TABLE IF NOT EXISTS session_items (
+    id INTEGER PRIMARY KEY, assignment_id INTEGER NOT NULL REFERENCES assignments(id) ON DELETE CASCADE,
+    half TEXT NOT NULL DEFAULT 'h1', form TEXT NOT NULL DEFAULT 'exam', date TEXT DEFAULT '', examiner TEXT DEFAULT '',
+    closed INTEGER NOT NULL DEFAULT 0,
+    UNIQUE(assignment_id, half, form)
+);
+
+CREATE TABLE IF NOT EXISTS session_marks (
+    id INTEGER PRIMARY KEY, item_id INTEGER NOT NULL REFERENCES session_items(id) ON DELETE CASCADE,
+    student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+    attempt INTEGER NOT NULL DEFAULT 1, value TEXT NOT NULL DEFAULT '', date TEXT DEFAULT '', note TEXT DEFAULT '',
+    updated_by INTEGER, updated_at TEXT DEFAULT (datetime('now','localtime')),
+    UNIQUE(item_id, student_id, attempt)
+);
+
 CREATE TABLE IF NOT EXISTS subjects (
     id INTEGER PRIMARY KEY, name TEXT NOT NULL, short TEXT DEFAULT '',
     sort INTEGER NOT NULL DEFAULT 100, eval_type TEXT NOT NULL DEFAULT 'points',
@@ -360,6 +401,7 @@ class Database(object):
             if not had_schema:
                 self.conn.execute("INSERT OR IGNORE INTO meta(key,value) VALUES('schema',?)", (str(SCHEMA_VERSION),))
             self._migrate()
+            self._ensure_cols()
         self.is_new = new
 
     def _migrate(self):
@@ -458,6 +500,20 @@ class Database(object):
                 if not has_col(t, c):
                     self.conn.execute("ALTER TABLE %s ADD COLUMN %s %s" % (t, c, ddl))
             self.conn.execute("UPDATE meta SET value='10' WHERE key='schema'")
+
+    # 2.0: колонки, которые добавляются и в новую, и в старую базу (проверяются при каждом открытии)
+    EXTRA_COLS = (
+        ("classes", "faculty_id", "INTEGER"),          # колледж/ВУЗ: факультет (отделение) группы
+        ("staff", "chair_id", "INTEGER"),              # кафедра (цикловая комиссия) преподавателя
+        ("users", "unit_id", "INTEGER"),               # подразделение декана / заведующего кафедрой
+        ("subjects", "chair_id", "INTEGER"),           # кафедра дисциплины
+    )
+
+    def _ensure_cols(self):
+        for t, c, ddl in self.EXTRA_COLS:
+            cols = [r[1] for r in self.conn.execute("PRAGMA table_info(%s)" % t).fetchall()]
+            if c not in cols:
+                self.conn.execute("ALTER TABLE %s ADD COLUMN %s %s" % (t, c, ddl))
 
     # ------------------------------------------------------------ helpers
     def q(self, sql, args=()):

@@ -29,9 +29,9 @@
   var PAGES = {
     "Главная": "house", "Ведомость класса": "table-list", "Электронный журнал": "book-open", "Активность": "bolt",
     "Журнал ФЗ и ОпИ": "people-group", "Отметки по предмету": "pen-to-square", "Поведение и итоги года": "clipboard-check",
-    "Табели для родителей": "id-card", "Тематическое планирование": "list-check", "Расписание": "calendar-days", "Замены": "right-left",
+    "Табели для родителей": "id-card", "Тематическое планирование": "list-check", "Сессия": "graduation-cap", "Задолженности по сессии": "triangle-exclamation", "Факультеты и кафедры": "building-columns", "Нагрузка кафедры": "briefcase", "Зачётная книжка": "book", "Расписание": "calendar-days", "Замены": "right-left",
     "Мой класс": "chalkboard-user", "Контроль накопляемости": "gauge-high", "Прогноз и группа риска": "triangle-exclamation",
-    "Мониторинг журнала": "eye", "Сравнительный анализ": "chart-column", "Отчёты и аналитика": "chart-pie",
+    "Мониторинг журнала": "eye", "Закрытие периода": "clipboard-check", "Учебники и библиотека": "book-open", "Обмен с РИОС": "right-left", "Сводка по учителям за неделю": "users", "Сравнительный анализ": "chart-column", "Отчёты и аналитика": "chart-pie",
     "Передать в отдел образования": "paper-plane", "Классы и нагрузка": "school", "Учащиеся": "user-group", "Сотрудники": "user-tie",
     "Предметы": "book", "Паспорт учреждения": "building-columns", "Учебный год": "calendar", "Администрирование": "gears",
     "О программе": "circle-info", "Как пользоваться": "circle-question", "Свод по учреждениям": "building-columns",

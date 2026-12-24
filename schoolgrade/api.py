@@ -10,14 +10,14 @@ import struct
 import time
 
 from . import APP_NAME, APP_VERSION, APP_ORG, APP_AUTHOR, APP_CITY_YEAR
-from . import auth, grading as G, reports as R, xlsx, crypto, plans
+from . import auth, grading as G, reports as R, xlsx, crypto, plans, terms as TM
 from .server import ApiError, FileResponse, Router
 
 router = Router()
 XLSX_CT = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 STAFF_FIELDS = ["last_name", "first_name", "middle_name", "position", "education", "category", "degree", "title",
-                "gender", "birth_date", "hire_date", "phone", "email", "pc_skill", "subjects_text", "note", "active"]
+                "gender", "birth_date", "hire_date", "phone", "email", "pc_skill", "subjects_text", "note", "active", "chair_id"]
 STUDENT_FIELDS = ["last_name", "first_name", "middle_name", "gender", "birth_date", "personal_no", "address", "phone",
                   "arrived_from", "study_form", "health_group", "pe_group", "language1", "foreign1", "foreign2",
                   "family_type", "parents", "parents_phone", "social", "hobbies", "note", "status", "left_date", "left_reason"]
@@ -40,6 +40,28 @@ SCHOOL_FIELDS = [
                                    "С золотой медалью", "С серебряной медалью", "Поступили в учреждения ПТО",
                                    "Поступили в учреждения ССО", "Поступили в учреждения ВО"]),
 ]
+
+# 2.0: паспорт учреждения в режиме России (ИНН, КПП, ОГРН, учредитель; выпускники по уровням)
+SCHOOL_FIELDS_RU = []
+for _g, _f in SCHOOL_FIELDS:
+    if _g == "Общие данные":
+        _f = [("Учредитель" if x == "Подчинённость (вышестоящий орган)" else x) for x in _f if x != "УНП"] + ["ИНН", "КПП", "ОГРН"]
+    elif _g == "Выпускники прошлого года":
+        _f = ["Окончили основное общее образование (аттестат)", "Окончили среднее общее образование (аттестат)",
+              "Медаль «За особые успехи в учении» I степени", "Медаль «За особые успехи в учении» II степени",
+              "Поступили в организации СПО", "Поступили в вузы"]
+    SCHOOL_FIELDS_RU.append((_g, _f))
+YEAR_RESULT_RU = ["переведён в следующий класс", "переведён условно", "оставлен на повторное обучение",
+                  "получил аттестат об основном общем образовании", "получил аттестат об основном общем образовании с отличием",
+                  "получил аттестат о среднем общем образовании", "получил аттестат с медалью «За особые успехи в учении» I степени",
+                  "получил аттестат с медалью «За особые успехи в учении» II степени", "выбыл", "получил справку об обучении"]
+YEAR_RESULT_PRO = ["переведён на следующий курс", "переведён условно", "оставлен на повторное обучение",
+                   "получил диплом", "получил диплом с отличием", "отчислен", "академический отпуск", "выбыл"]
+
+
+def school_fields():
+    return SCHOOL_FIELDS_RU if country() == "RU" else SCHOOL_FIELDS
+
 
 DICTS = {
     "education": ["высшее", "среднее специальное", "профессионально-техническое", "общее среднее", "обучается заочно"],
@@ -457,6 +479,7 @@ def api_me(req):
     u["can_admin"] = auth.can_admin(u)
     u["can_enter_marks_any"] = auth.can_enter_marks_any(u)
     u["own_classes"] = sorted(auth.own_class_ids(db(), u))
+    u["library_on"] = bool((db().get_setting("schoollibrary", {}) or {}).get("enabled") or (db().get_setting("library_state", {}) or {}).get("received"))
     u["staff_ids"] = sorted(auth.staff_ids(db(), u) or [])
     years = db().q("SELECT * FROM years ORDER BY start_date DESC")
     cy = current_year()
@@ -470,8 +493,17 @@ def api_me(req):
     except Exception:  # noqa — справочник не должен мешать входу
         pass
     u["tour_done"] = str(u["id"]) in (db().get_setting("tour_done", {}) or {})
+    ot, cn = org_type(), (db().get_setting("country", "") or "BY")
+    if plans.is_professional(ot):
+        dicts["year_result"] = YEAR_RESULT_PRO
+    elif cn == "RU":
+        dicts["year_result"] = YEAR_RESULT_RU
+    u["role_name"] = TM.role_names(ot, auth.ROLES).get(u["role"], u["role_name"])
     return {"user": u, "ui_lang": db().get_setting("ui_lang", "ru") or "ru", "country": db().get_setting("country", "") or "", "refs_pending": refs_pending, "years": years, "current_year": cy, "rules": R.rules(db()),
-            "roles": auth.ROLES, "dicts": dicts, "school_fields": SCHOOL_FIELDS,
+            "roles": TM.role_names(ot, auth.ROLES), "dicts": dicts, "school_fields": school_fields(),
+            "mode": TM.mode_of(ot), "terms": TM.pairs(ot, cn, db().get_setting("student_word", "auto") or "auto"),
+            "student_word": db().get_setting("student_word", "auto") or "auto", "student_words": TM.STUDENT_WORD_NAMES,
+            "unit_names": TM.unit_names(ot),
             "school": db().get_setting("school", {}) or {}, "features": features(),
             "feature_list": [{"key": k, "name": n, "group": g} for k, n, g in FEATURE_LIST],
             "org_type": org_type(), "org_types": [{"code": k, "name": n} for k, n, _ in plans.ORG_TYPES],
@@ -569,6 +601,7 @@ def api_org_type_put(req):
     c = (d.get("country") or "").upper()
     if c in ("BY", "RU"):
         db().set_setting("country", c)
+        scale_for_country(c)
     elif not db().get_setting("country", ""):
         db().set_setting("country", "BY")
     # записать «Тип» и «Вид» в паспорт
@@ -582,7 +615,7 @@ def api_org_type_put(req):
         school["Наименование"] = nm[:300]
     db().set_setting("school", school)
     # при первой установке типа — завести предметы типового плана
-    if not prev and not plans.is_department(t) and db().val("SELECT COUNT(*) FROM subjects") == 0:
+    if not prev and not plans.is_department(t) and not plans.is_professional(t) and db().val("SELECT COUNT(*) FROM subjects") == 0:
         _seed_subjects_for_org(t)
     db().audit(req.user, req.ip, "org_type_set", t)
     return {"ok": True, "org_type": t}
@@ -639,7 +672,8 @@ def api_year_create(req):
     need_manage(req)
     d = req.json()
     start = int(d.get("start_year") or time.strftime("%Y"))
-    scheme = d.get("scheme") if d.get("scheme") in ("quarters", "halves") else "quarters"
+    # колледж и ВУЗ: учебный год из двух семестров (периоды h1/h2, в интерфейсе «семестр»)
+    scheme = d.get("scheme") if d.get("scheme") in ("quarters", "halves") else ("halves" if plans.is_professional(org_type()) else "quarters")
     name = "{}/{}".format(start, start + 1)
     need(not db().one("SELECT 1 FROM years WHERE name=?", (name,)), "Учебный год уже существует", 400)
     with db().tx():
@@ -843,7 +877,7 @@ def _set_user_staff(uid, staff_list):
 @router.route("GET", "/api/users")
 def api_users(req):
     need_admin(req)
-    rows = db().q("SELECT id,login,full_name,role,staff_id,must_change,active,created_at FROM users "
+    rows = db().q("SELECT id,login,full_name,role,staff_id,unit_id,must_change,active,created_at FROM users "
                   "ORDER BY login")
     for r in rows:
         r["staff_ids"] = _user_staff_ids(r["id"])
@@ -861,11 +895,25 @@ def api_user_create(req):
     need(not db().one("SELECT 1 FROM users WHERE login=?", (d["login"].strip(),)), "Такой логин уже есть", 400)
     h, s = auth.hash_password(d["password"])
     staff_list = d.get("staff_ids") or ([d["staff_id"]] if d.get("staff_id") else [])
-    uid = db().ex("INSERT INTO users(login,pw_hash,pw_salt,full_name,role,must_change) VALUES(?,?,?,?,?,1)",
-                  (d["login"].strip(), h, s, d.get("full_name", ""), d["role"]))
+    uid = db().ex("INSERT INTO users(login,pw_hash,pw_salt,full_name,role,must_change,unit_id) VALUES(?,?,?,?,?,1,?)",
+                  (d["login"].strip(), h, s, d.get("full_name", ""), d["role"], _unit_arg(d)))
     _set_user_staff(uid, staff_list)
     db().audit(req.user, req.ip, "user_created", d["login"])
     return {"id": uid}
+
+
+def _unit_arg(d):
+    """Подразделение декана (факультет) или заведующего (кафедра); у остальных ролей не хранится."""
+    if d.get("role") not in ("dean", "chair") and "role" in d:
+        return None
+    try:
+        v = int(d.get("unit_id") or 0)
+    except (TypeError, ValueError):
+        v = 0
+    if not v:
+        return None
+    need(db().val("SELECT 1 FROM units WHERE id=?", (v,)), "Подразделение не найдено", 400)
+    return v
 
 
 def _not_dev(uid):
@@ -879,6 +927,8 @@ def api_user_put(req, uid):
     _not_dev(uid)
     d = req.json()
     data = pick(d, ["full_name", "role", "active"])
+    if "unit_id" in d:
+        data["unit_id"] = _unit_arg(d)
     if "role" in data:
         need(data["role"] in auth.ROLES, "Неверная роль", 400)
     if int(uid) == req.user["id"]:
@@ -932,7 +982,8 @@ def api_class_create(req):
     letter = (d.get("letter") or "").strip().upper()
     need(not db().one("SELECT 1 FROM classes WHERE year_id=? AND grade=? AND letter=?", (yid, grade, letter)), "Такой класс уже есть", 400)
     cid = insert("classes", {"year_id": yid, "grade": grade, "letter": letter, "teacher_id": d.get("teacher_id") or None,
-                             "profile": d.get("profile", ""), "shift": d.get("shift") or 1, "room": d.get("room", "")})
+                             "profile": d.get("profile", ""), "shift": d.get("shift") or 1, "room": d.get("room", ""),
+                             "faculty_id": int(d.get("faculty_id") or 0) or None})
     if d.get("add_subjects"):
         for sb in db().q("SELECT * FROM subjects WHERE active=1 ORDER BY sort"):
             pass  # нагрузку задают явно на вкладке «Нагрузка»
@@ -947,6 +998,8 @@ def api_class_put(req, cid):
     data = pick(d, ["grade", "letter", "profile", "shift", "room"])
     if "teacher_id" in d:
         data["teacher_id"] = d["teacher_id"] or None
+    if "faculty_id" in d:
+        data["faculty_id"] = int(d.get("faculty_id") or 0) or None
     if "letter" in data:
         data["letter"] = data["letter"].upper()
     update("classes", int(cid), data)
@@ -1422,7 +1475,8 @@ def api_journal(req, aid):
             "marks": marks, "finals": finals, "suggest": sugg, "can_edit": can_edit,
             "pcs": v174.journal_info(a, lessons), "can_dual": v174.can_toggle_dual(req.user, a),
             "scheme": eff_scheme(a), "extracts": ext, "extract_list": _extract_list(a, p, set(s["id"] for s in studs)),
-            "locked": bool(p and p["locked"]) and not auth.can_admin(req.user)}
+            "locked": bool(p and p["locked"]) and not auth.can_admin(req.user),
+            **v20.journal_extras(req.user, a, lessons, studs)}
 
 
 @router.route("PUT", "/api/assignments/:aid/order")
@@ -2771,6 +2825,10 @@ from . import v15  # noqa: E402,F401
 from . import v174  # noqa: E402,F401
 from . import pulse  # noqa: E402,F401
 from . import staffimport  # noqa: E402,F401
+from . import college  # noqa: E402,F401
+from . import v20  # noqa: E402,F401
+from . import library  # noqa: E402,F401
+from . import rios  # noqa: E402,F401
 
 
 # ================================================================ 2.0: страна и справочники (SchoolRefs)
@@ -2818,12 +2876,25 @@ def _refs_err(e):
     raise ApiError(400, str(e))
 
 
+def scale_for_country(c):
+    """2.0: шкала по умолчанию при выборе страны (10 — Беларусь, 5 — Россия), пока в журнале нет отметок."""
+    if db().val("SELECT 1 FROM marks LIMIT 1"):
+        return
+    r = dict(db().get_setting("rules", {}) or {})
+    sc = 5 if c == "RU" else 10
+    if int(r.get("grade_scale") or 10) != sc:
+        r["grade_scale"] = sc
+        r.pop("kz_min_point", None)
+        db().set_setting("rules", r)
+
+
 @router.route("PUT", "/api/country")
 def api_country_put(req):
     need_admin(req)
     c = (req.json().get("country") or "").upper()
     need(c in ("BY", "RU"), "Неверная страна", 400)
     db().set_setting("country", c)
+    scale_for_country(c)
     db().audit(req.user, req.ip, "country_set", c)
     return {"ok": True, "country": c}
 

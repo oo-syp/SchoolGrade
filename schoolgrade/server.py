@@ -208,7 +208,8 @@ def make_handler(app):
                 if not func:
                     raise ApiError(404, "Не найдено")
                 # защита от CSRF: изменяющие запросы только из нашего интерфейса
-                if method != "GET" and self.headers.get("X-SchoolGrade") != "1":
+                # (программы-партнёры передают X-SchoolGrade-Key — свой заголовок браузер без CORS тоже не пошлёт)
+                if method != "GET" and self.headers.get("X-SchoolGrade") != "1" and not (public and self.headers.get("X-SchoolGrade-Key")):
                     raise ApiError(403, "Запрос отклонён")
                 token = self._cookie("sg_session")
                 ip = self.client_address[0]

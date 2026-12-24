@@ -5,6 +5,7 @@
   GET  /api/ext/ping                     — проверка связи
   GET  /api/ext/classes                  — классы текущего года с учащимися
   GET  /api/ext/assignments?class_id=N   — предметы класса
+  GET  /api/ext/seating?class_id=N      — рассадка класса по ПК (2.0)
   POST /api/ext/marks                    — отметки за тест в журнал (урок «тест» на дату)
 Файлами:
   GET  /api/schooltest/classes_file      — выгрузка классов для SchoolTest (.sgclasses.json)
@@ -45,7 +46,12 @@ def classes_payload():
     out = []
     for c in db().q("SELECT * FROM classes WHERE year_id=? ORDER BY grade, letter", (y["id"],)):
         studs = R.class_students(db(), c["id"])
-        out.append({"id": c["id"], "name": R.class_name(c), "grade": c["grade"],
+        try:
+            from .v174 import seating_payload, pc_enabled
+            seating = seating_payload(c["id"]) if pc_enabled() else []
+        except Exception:  # noqa — рассадка необязательна
+            seating = []
+        out.append({"id": c["id"], "name": R.class_name(c), "grade": c["grade"], "seating": seating,
                     "students": [{"id": s["id"], "last_name": s["last_name"], "first_name": s["first_name"],
                                   "middle_name": s.get("middle_name") or ""} for s in studs]})
     return {"format": "schoolgrade-classes", "version": 1, "app": "SchoolGrade " + APP_VERSION,
@@ -134,6 +140,14 @@ def ext_classes(req):
 def ext_assignments(req):
     _need_key(req)
     return class_assignments(req.arg("class_id", cast=int) or 0)
+
+
+@router.route("GET", "/api/ext/seating", public=True)
+def ext_seating(req):
+    """2.0: рассадка класса по ПК (по предметам) для сверки в SchoolTest."""
+    _need_key(req)
+    from .v174 import seating_payload, pc_enabled
+    return {"seating": seating_payload(req.arg("class_id", cast=int) or 0) if pc_enabled() else []}
 
 
 @router.route("POST", "/api/ext/marks", public=True)

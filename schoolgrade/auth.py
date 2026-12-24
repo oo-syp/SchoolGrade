@@ -12,6 +12,8 @@ ROLES = {
     "director": "Директор / заместитель директора",
     "workspace": "Учительская (общий доступ)",
     "classteacher": "Классный руководитель",
+    "dean": "Декан / заведующий отделением",
+    "chair": "Заведующий кафедрой / председатель цикловой комиссии",
     "teacher": "Учитель",
     "viewer": "Только просмотр",
 }
@@ -88,7 +90,7 @@ def session_user(db, token):
         return None
     if now - s["last_seen"] > 60:
         db.ex("UPDATE sessions SET last_seen=? WHERE token=?", (now, token))
-    u = db.one("SELECT id,login,full_name,role,staff_id,must_change FROM users WHERE id=? AND active=1",
+    u = db.one("SELECT id,login,full_name,role,staff_id,unit_id,must_change FROM users WHERE id=? AND active=1",
                (s["user_id"],))
     return u
 
@@ -139,12 +141,32 @@ def teacher_assignment_ids(db, u):
     return set(r["id"] for r in db.q("SELECT id FROM assignments WHERE teacher_id IN (%s)" % ph, tuple(sid)))
 
 
+def unit_id(u):
+    """2.0: факультет (отделение) декана или кафедра (цикловая комиссия) заведующего."""
+    try:
+        return int(u.get("unit_id") or 0) if u else 0
+    except (TypeError, ValueError):
+        return 0
+
+
 def own_class_ids(db, u):
+    """Свои классы: классный руководитель (куратор), а у декана — все группы своего факультета (отделения)."""
+    out = set()
     sid = staff_ids(db, u)
-    if not sid:
+    if sid:
+        ph = ",".join("?" * len(sid))
+        out |= set(r["id"] for r in db.q("SELECT id FROM classes WHERE teacher_id IN (%s)" % ph, tuple(sid)))
+    if u and u.get("role") == "dean" and unit_id(u):
+        out |= set(r["id"] for r in db.q("SELECT id FROM classes WHERE faculty_id=?", (unit_id(u),)))
+    return out
+
+
+def chair_class_ids(db, u):
+    """Заведующий кафедрой: группы, где ведут занятия преподаватели его кафедры (просмотр)."""
+    if not u or u.get("role") != "chair" or not unit_id(u):
         return set()
-    ph = ",".join("?" * len(sid))
-    return set(r["id"] for r in db.q("SELECT id FROM classes WHERE teacher_id IN (%s)" % ph, tuple(sid)))
+    return set(r["class_id"] for r in db.q("SELECT DISTINCT a.class_id FROM assignments a JOIN staff st ON st.id=a.teacher_id "
+                                           "WHERE st.chair_id=?", (unit_id(u),)))
 
 
 def can_edit_assignment(db, u, assignment_id):
@@ -165,7 +187,7 @@ def can_view_class(db, u, class_id):
     if can_view_all(u):
         return True
     cid = int(class_id)
-    if cid in own_class_ids(db, u):
+    if cid in own_class_ids(db, u) or cid in chair_class_ids(db, u):
         return True
     sid = staff_ids(db, u)
     if not sid:

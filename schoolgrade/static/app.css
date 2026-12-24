@@ -318,3 +318,60 @@ table.jr th.pc-col,table.jr td.pc-col{min-width:60px;padding:0 6px!important;tex
 table.jr td.pc-col{cursor:pointer;font-size:12px;white-space:nowrap;color:var(--muted)}
 table.jr td.pc-ov{color:var(--accent)}
 @media print{.pc-col{display:none}}
+
+/* ===== 2.0 этап 7: уведомления, комментарии, заметки, чек-лист, планшет ===== */
+.side-tools{display:flex;gap:6px;align-items:center;margin:0 12px 8px}
+.side-tools .spot-btn{flex:1;margin:0}
+.bell-btn{position:relative;padding:8px 10px;border-radius:10px}
+.bell-btn.has{color:var(--accent,#2f6fdb)}
+.bell-n{position:absolute;top:-4px;right:-4px;min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:#e5484d;color:#fff;font-size:11px;line-height:18px;text-align:center;font-weight:700}
+.nt-panel{position:fixed;z-index:1200;width:370px;max-height:70vh;overflow:auto;background:var(--card,#fff);color:inherit;border-radius:14px;box-shadow:0 12px 40px rgba(0,0,0,.22);padding:6px}
+.nt-head{display:flex;align-items:center;gap:8px;padding:8px 10px}
+.nt-row{display:flex;gap:8px;align-items:flex-start;padding:9px 10px;border-radius:10px;cursor:pointer;position:relative}
+.nt-row:hover{background:rgba(127,127,127,.1)}
+.nt-row.warn{border-left:3px solid #f5a524}
+.nt-row.info{border-left:3px solid #2f6fdb}
+.nt-txt{flex:1;font-size:14px}
+.nt-acts{display:flex;gap:4px}
+.nt-snooze{position:absolute;right:8px;top:100%;z-index:2;display:flex;flex-direction:column;gap:4px;background:var(--card,#fff);padding:6px;border-radius:10px;box-shadow:0 6px 20px rgba(0,0,0,.18)}
+.card.attn .nt-row{cursor:pointer}
+td.c.has-cmt{position:relative}
+td.c.has-cmt::after{content:"";position:absolute;right:1px;top:1px;border-style:solid;border-width:0 7px 7px 0;border-color:transparent #f5a524 transparent transparent}
+.note-ic{border:0;background:none;padding:0 4px;margin-left:4px;opacity:.25;cursor:pointer;vertical-align:middle}
+tr:hover .note-ic,.note-ic.on{opacity:1}
+.note-ic.on{color:#f5a524}
+@media print{.note-ic{display:none}td.c.has-cmt::after{display:none}}
+.notes .note{border:1px solid rgba(127,127,127,.25);border-radius:10px;padding:8px 10px;margin-bottom:8px}
+.notes .note.shared{border-color:rgba(47,111,219,.45)}
+.note-h{display:flex;gap:6px;align-items:center;margin-bottom:4px}
+.note-t{white-space:pre-wrap}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.ck-row{display:flex;gap:10px;align-items:flex-start;padding:8px 0;border-top:1px solid rgba(127,127,127,.15)}
+.ck-row:first-of-type{border-top:0}
+.ck{font-size:18px}.ck.ok{color:#1f9d55}.ck.bad{color:#e5484d}.ck.warn{color:#f5a524}.ck.info{color:#2f6fdb}
+.ck-t{flex:1}.ck-d{margin:4px 0 0;padding-left:18px;font-size:13px;color:var(--muted,#666)}
+.progress{height:8px;background:rgba(127,127,127,.18);border-radius:4px;overflow:hidden}.progress i{display:block;height:100%;background:#1f9d55}
+/* журнал на планшете */
+html[data-tablet] table.jr td.c input{min-width:46px;height:44px;font-size:18px}
+html[data-tablet] table.jr th.ld{min-width:46px}
+html[data-tablet] table.jr td.nm{font-size:16px;padding:10px 8px}
+.mark-pad{position:fixed;z-index:1300;left:50%;bottom:16px;transform:translateX(-50%);width:min(560px,96vw);background:var(--card,#fff);border-radius:16px;box-shadow:0 16px 50px rgba(0,0,0,.3);padding:12px}
+.mp-head{display:flex;align-items:center;gap:6px;margin-bottom:8px}
+.mp-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px}
+.mp-b{height:52px;min-width:0;padding:0 6px;font-size:20px;font-weight:600;border-radius:12px}
+/* 2.0 этап 8: учебники и библиотека */
+.lib-t td{vertical-align:top}
+.lib-books{display:flex;flex-direction:column;gap:3px}
+.lib-b{font-size:13px;line-height:1.35}
+.lib-b .pill{margin-left:6px;font-size:11px;padding:1px 7px}
+.pill.bad{background:#fde8e8;color:#b42318}
+tr.row-warn td{background:rgba(255,196,0,.08)}
+.rios-step{display:flex;gap:14px;align-items:flex-start}
+.rios-step .rs-n{flex:0 0 34px;height:34px;border-radius:50%;background:var(--accent,#2f6fdb);color:#fff;display:flex;align-items:center;justify-content:center;font-weight:700}
+.rios-step .rs-b{flex:1}
+.rios-step h3{margin:2px 0 4px}
+.rios-grp{margin:10px 0;border:1px solid var(--line,#e3e3e8);border-radius:10px;padding:6px 12px}
+.rios-grp summary{cursor:pointer;font-weight:600;padding:4px 0}
+.rios-t td{vertical-align:top}
+.rios-ch{font-size:13px;line-height:1.45}
+.bad-text{color:#b42318;font-size:13px}

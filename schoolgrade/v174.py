@@ -85,7 +85,11 @@ def clean_plan(p):
         x = _num(it.get("x"), 0, w - iw, 0)
         y = _num(it.get("y"), 0, h - ih, 0)
         label = _clean_pc(it.get("label"))
-        out.append({"t": it["t"], "x": x, "y": y, "w": iw, "h": ih, "label": label})
+        o = {"t": it["t"], "x": x, "y": y, "w": iw, "h": ih, "label": label}
+        net = re.sub(r"[^\w.\-]+", "", str(it.get("net") or ""))[:63]   # 2.0: сетевое имя компьютера (для сверки в SchoolTest)
+        if net and it["t"] in ("pc", "teacher"):
+            o["net"] = net
+        out.append(o)
     pcs = [o["label"] for o in out if o["t"] in ("pc", "teacher") and o["label"]]
     dup = sorted(set(x for x in pcs if pcs.count(x) > 1))
     need(not dup, "Одинаковые обозначения ПК на плане: " + ", ".join(dup), 400)
@@ -103,19 +107,33 @@ def plan_labels(plan):
     return [o["label"] for o in (plan or {}).get("items") or [] if o.get("t") in ("pc", "teacher") and o.get("label")]
 
 
+def can_edit_plan(u, room_id):
+    """2.0: план кабинета меняют администрация и учитель, у которого к этому кабинету привязана нагрузка с № ПК."""
+    if auth.can_manage(u):
+        return True
+    sids = auth.staff_ids(db(), u)
+    if not sids:
+        return False
+    ph = ",".join("?" * len(sids))
+    if db().val("SELECT 1 FROM assignments WHERE pc_room_id=? AND teacher_id IN (%s) LIMIT 1" % ph, [int(room_id)] + list(sids)):
+        return True
+    return bool(db().val("SELECT 1 FROM schedule_items si JOIN assignments a ON a.id=si.assignment_id WHERE si.room_id=? AND a.teacher_id IN (%s) "
+                         "AND EXISTS(SELECT 1 FROM pc_seats p WHERE p.assignment_id=a.id) LIMIT 1" % ph, [int(room_id)] + list(sids)))
+
+
 @router.route("GET", "/api/classrooms/:rid/plan")
 def api_room_plan(req, rid):
     r = db().one("SELECT * FROM classrooms WHERE id=?", (int(rid),))
     need(r, "Кабинет не найден", 404)
     return {"room": {"id": r["id"], "name": r["name"], "kind": r["kind"]}, "plan": _plan_of(r),
-            "can_edit": auth.can_manage(req.user)}
+            "can_edit": can_edit_plan(req.user, r["id"])}
 
 
 @router.route("PUT", "/api/classrooms/:rid/plan")
 def api_room_plan_put(req, rid):
-    need_manage(req)
     r = db().one("SELECT * FROM classrooms WHERE id=?", (int(rid),))
     need(r, "Кабинет не найден", 404)
+    need(can_edit_plan(req.user, r["id"]), "План кабинета меняют администрация и учитель, который ведёт в этом кабинете уроки с номерами ПК")
     plan = clean_plan(req.json().get("plan"))
     db().ex("UPDATE classrooms SET plan=? WHERE id=?", (json.dumps(plan, ensure_ascii=False) if plan else "", r["id"]))
     db().audit(req.user, req.ip, "room_plan", {"room": r["name"], "pcs": len(plan_labels(plan))})
@@ -125,6 +143,24 @@ def api_room_plan_put(req, rid):
 # =================================================================== рассадка по ПК
 def seats_of(aid):
     return dict((r["student_id"], r["pc"]) for r in db().q("SELECT student_id, pc FROM pc_seats WHERE assignment_id=?", (aid,)))
+
+
+def seating_payload(class_id):
+    """2.0: рассадка по ПК для SchoolTest — по каждому предмету класса, где она есть: ПК и сетевое имя с плана кабинета."""
+    out = []
+    for r in db().q("SELECT a.id FROM assignments a WHERE a.class_id=? AND EXISTS(SELECT 1 FROM pc_seats p WHERE p.assignment_id=a.id AND p.pc<>'')",
+                    (int(class_id),)):
+        a = get_assignment(r["id"])
+        room_id = _default_room(a)
+        room = db().one("SELECT * FROM classrooms WHERE id=?", (room_id,)) if room_id else None
+        nets = dict((o["label"].lower(), o.get("net") or "") for o in (_plan_of(room).get("items") or []) if o.get("label"))
+        seats = {}
+        for sid, pc in seats_of(a["id"]).items():
+            if pc:
+                seats[str(sid)] = {"pc": pc, "net": nets.get(pc.lower(), "")}
+        out.append({"assignment_id": a["id"], "subject": a["subject"], "group": a.get("group_name") or "",
+                    "teacher": a.get("teacher") or "", "room": room["name"] if room else "", "seats": seats})
+    return out
 
 
 def lesson_seats(lesson_ids):

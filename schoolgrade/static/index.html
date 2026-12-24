@@ -17,7 +17,7 @@
 <link rel="stylesheet" href="ios.css" id="ios-css">
 <link rel="stylesheet" href="ui.css">
 <script>try{if(localStorage.getItem("sg-design")==="classic"){document.getElementById("ios-css").disabled=true;document.documentElement.setAttribute("data-design","classic")}}catch(e){}</script>
-<script>try{var f=localStorage.getItem("sg-fs"),d=localStorage.getItem("sg-dense");if(f)document.documentElement.setAttribute("data-fs",f);if(d)document.documentElement.setAttribute("data-dense",d)}catch(e){}</script>
+<script>try{var f=localStorage.getItem("sg-fs"),d=localStorage.getItem("sg-dense");if(f)document.documentElement.setAttribute("data-fs",f);if(d)document.documentElement.setAttribute("data-dense",d);if(localStorage.getItem("sg-tablet")==="on")document.documentElement.setAttribute("data-tablet","1")}catch(e){}</script>
 <script>try{var t=localStorage.getItem("sg-theme");if(t==="light"||t==="dark")document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
 </head>
 <body>
@@ -34,6 +34,9 @@
 <script src="qr.js"></script>
 <script src="help.js"></script>
 <script src="help_be.js"></script>
+<script src="college.js"></script>
+<script src="v20.js"></script>
+<script src="ext20.js"></script>
 <script src="pulse.js"></script>
 <script src="pcs.js"></script>
 <script src="tour.js"></script>

@@ -18,6 +18,8 @@ ORG_TYPES = [
     ("lyceum", "Лицей", (10, 11)),
     ("boarding", "Школа-интернат", (1, 11)),
     ("sanatorium", "Санаторная школа-интернат", (1, 11)),
+    ("college", "Колледж", (1, 4)),
+    ("university", "Университет / институт / академия", (1, 6)),
     ("other", "Иное учреждение образования", (1, 12)),
     ("department", "Отдел (управление) образования", (0, 0)),
 ]
@@ -29,6 +31,11 @@ def org_range(org_type):
         if k == org_type:
             return r
     return (1, 11)
+
+
+def is_professional(org_type):
+    """2.0: колледж или ВУЗ — группы, курсы, семестры, сессии."""
+    return org_type in ("college", "university")
 
 
 def is_department(org_type):

@@ -595,6 +595,16 @@ class PulseTest(unittest.TestCase):
         self.assertLess(time.time() - t0, 0.2)
 
 
+def skip_tour(page):
+    """2.0: при первом входе открывается краткий тур — закрываем его (тур отмечается пройденным)."""
+    try:
+        page.wait_for_selector(".tour-bg", timeout=1500)
+        page.keyboard.press("Escape")
+        page.wait_for_selector(".tour-bg", state="detached", timeout=2000)
+    except Exception:
+        pass
+
+
 def ui_login(page, base, login, pw):
     """Вход через форму; ждём, пока форма отрисована окончательно (иначе введённое может сброситься перерисовкой)."""
     for _ in range(3):
@@ -606,6 +616,7 @@ def ui_login(page, base, login, pw):
         page.keyboard.press("Enter")
         try:
             page.wait_for_selector(".nav:visible, .tabbar:visible", timeout=4000)
+            skip_tour(page)
             return
         except Exception:
             pass
@@ -678,7 +689,7 @@ class PulseUITest(unittest.TestCase):
             page.locator("text=Отмена, я исправлю").click()
             # ↶ отменяет последнее действие
             n0 = self.app.db.val("SELECT COUNT(*) FROM pulse_events")
-            page.locator("button[aria-label]").click()
+            page.locator("button[aria-label=\"Отменить последнее действие\"]").click()
             page.wait_for_timeout(400)
             self.assertEqual(self.app.db.val("SELECT COUNT(*) FROM pulse_events"), n0 - 1)
             br.close()

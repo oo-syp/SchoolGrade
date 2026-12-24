@@ -195,12 +195,14 @@
     try {
       S.me = await GET("/api/me");
       if (window.I18N) I18N.setDefault(S.me.ui_lang);
+      if (window.I18N && I18N.setTerms && I18N.setTerms(S.me.terms)) return;   // термины колледжа/ВУЗа/России: страница перезагрузится
       S.year = S.me.current_year;
       if (S.me.user.must_change) return renderChangePassword(true);
       if (!S.me.org_type && S.me.user.can_manage) return renderOrgChooser();
       renderShell();
       route();
       if (!S.me.user.tour_done) setTimeout(function () { startTour(false); }, 600);
+      else runHooks("boot");
     } catch (e) {
       if (!S.me) renderLogin();
     }
@@ -246,7 +248,7 @@
         box.appendChild(h("div", { class: "muted" }, "От типа зависит набор предметов типового учебного плана. Тип можно изменить позже."));
         var s2 = sel(S.me.org_types.map(function (o) { return [o.code, o.name]; }), st.org, { style: { width: "100%", marginTop: "12px" } });
         s2.onchange = function () { st.org = s2.value; };
-        body = h("div", null, s2, h("div", { class: "hint", style: { marginTop: "8px" } }, "Для района или города выберите «Отдел (управление) образования»: в этом режиме программа только собирает своды по школам."));
+        body = h("div", null, s2, h("div", { class: "hint", style: { marginTop: "8px" } }, "Для района или города выберите «Отдел (управление) образования»: в этом режиме программа только собирает своды по школам. Колледж и ВУЗ включают группы, курсы, семестры и сессию."));
       } else {
         box.appendChild(h("h1", null, "Название"));
         box.appendChild(h("div", { class: "muted" }, "Как учреждение называется в документах. Остальные сведения заполняются в паспорте учреждения."));
@@ -266,12 +268,15 @@
       if (step < 2) { step++; draw(); return; }
       await PUT("/api/org_type", { org_type: st.org, country: st.country, name: st.name });
       S.me = await GET("/api/me"); S.year = S.me.current_year;
+      if (window.I18N && I18N.setTerms && I18N.setTerms(S.me.terms)) return;
       renderShell(); location.hash = "#/"; route();
     });
     draw();
     clear($app).appendChild(h("div", { class: "login" }, box));
   }
   function deptMode() { return !!(S.me && S.me.department_mode); }
+  // 2.0: колледж или ВУЗ (группы, курсы, семестры, сессия)
+  function isPro() { return !!(S.me && (S.me.mode === "college" || S.me.mode === "university")); }
 
   async function renderLogin() {
     var about = {};
@@ -395,9 +400,18 @@
   }
   // упрощённое меню учителя (2.0): по умолчанию включено у учителей и классных руководителей
   function isTeacherOnly() { var u = S.me && S.me.user; return !!u && !u.can_manage && (u.role === "teacher" || u.role === "classteacher"); }
+  function unitOpts(kind) {
+    return [["", "—"]].concat((S._units || []).filter(function (x) { return x.kind === kind; }).map(function (x) { return [x.id, x.name]; }));
+  }
+  async function loadUnits() { if (isPro()) S._units = await GET("/api/units"); return S._units || []; }
   function menuPref() { try { return localStorage.getItem("sg-menu") === "full" ? "full" : "simple"; } catch (e) { return "simple"; } }
   function setMenuPref(v) { try { if (v === "full") localStorage.setItem("sg-menu", "full"); else localStorage.removeItem("sg-menu"); } catch (e) { } }
-  var SIMPLE_MENU = ["#/", "#/journal", "#/finals", "#/ktp", "#/pulse", "#/clubs", "#/classroom", "#/sheet", "#/behavior", "#/cards", "#/schedule", "#/help"];
+  var SIMPLE_MENU = ["#/", "#/journal", "#/finals", "#/ktp", "#/session", "#/pulse", "#/clubs", "#/classroom", "#/sheet", "#/behavior", "#/cards", "#/library", "#/schedule", "#/help"];
+  function tabletPref() { try { return localStorage.getItem("sg-tablet") === "on" ? "on" : "off"; } catch (e) { return "off"; } }
+  function applyTablet(v) {
+    try { if (v === "on") localStorage.setItem("sg-tablet", "on"); else localStorage.removeItem("sg-tablet"); } catch (e) { }
+    if (v === "on") document.documentElement.setAttribute("data-tablet", "1"); else document.documentElement.removeAttribute("data-tablet");
+  }
   function pageAppearance() {
     window.scrollTo(0, 0); clear($main);
     var box = h("div", { class: "card", style: { maxWidth: "640px" } });
@@ -423,6 +437,8 @@
       [["m", "Обычный", "font"], ["l", "Крупный", "font"], ["xl", "Очень крупный", "font"]], fsPref, applyFs));
     box.appendChild(seg("Плотность", "Компактный вид помещает в таблицы и журнал больше строк.",
       [["normal", "Обычная", "table-list"], ["compact", "Компактная", "table-cells"]], densePref, applyDense));
+    box.appendChild(seg("Журнал на планшете", "Крупные ячейки журнала и ввод отметки касанием: нажмите на ячейку и выберите отметку на панели. Выбор действует на этом устройстве.",
+      [["off", "Обычный", "table-list"], ["on", "Для планшета", "tablet-screen-button"]], tabletPref, applyTablet));
     if (isTeacherOnly()) box.appendChild(seg("Меню", "Упрощённое меню показывает только разделы для работы учителя. Полное — все разделы с группами.",
       [["simple", "Упрощённое", "list"], ["full", "Полное", "table-list"]], menuPref, function (v) { setMenuPref(v); renderShell(); route(); }));
     if (S.me.user.can_admin && window.I18N) {
@@ -453,16 +469,18 @@
     ["", [["#/", "Главная"]]],
     ["Уроки", [["#/journal", "Электронный журнал", "journal", "journal"], ["#/clubs", "Журнал ФЗ и ОпИ", "journal", "clubs"],
       ["#/pulse", "Активность", "pulse", "pulse"], ["#/finals", "Отметки по предмету", null, "finals"],
-      ["#/ktp", "Тематическое планирование", null, "ktp"]]],
+      ["#/ktp", "Тематическое планирование", null, "ktp"], ["#/session", "Сессия", "pro"]]],
     ["Мой класс", [["#/classroom", "Мой класс", "classroom", "classroom"], ["#/sheet", "Ведомость класса", null, "sheet"],
-      ["#/behavior", "Поведение и итоги года", null, "behavior"], ["#/cards", "Табели для родителей", null, "cards"]]],
+      ["#/behavior", "Поведение и итоги года", null, "behavior"], ["#/cards", "Табели для родителей", null, "cards"],
+      ["#/library", "Учебники и библиотека", "library"]]],
     ["Расписание", [["#/schedule", "Расписание", null, "schedule"], ["#/subs", "Замены", null, "subs"]]],
     ["Анализ", [["#/control", "Контроль накопляемости", null, "control"], ["#/risk", "Прогноз и группа риска", null, "risk"],
-      ["#/monitor", "Мониторинг журнала", "manage", "monitor"], ["#/analysis", "Сравнительный анализ", null, "analysis"],
-      ["#/reports", "Отчёты и аналитика", null, "reports"], ["#/department", "Передать в отдел образования", "all", "department"]]],
+      ["#/monitor", "Мониторинг журнала", "manage", "monitor"], ["#/close", "Закрытие периода", null, "finals"], ["#/analysis", "Сравнительный анализ", null, "analysis"],
+      ["#/reports", "Отчёты и аналитика", null, "reports"], ["#/debts", "Задолженности по сессии", "pro"], ["#/department", "Передать в отдел образования", "all", "department"]]],
     ["Учреждение", [["#/classes", "Классы и нагрузка"], ["#/students", "Учащиеся"], ["#/staff", "Сотрудники", "manage"], ["#/subjects", "Предметы", "manage"],
+      ["#/units", "Факультеты и кафедры", "pro_manage"], ["#/chairload", "Нагрузка кафедры", "chair"],
       ["#/school", "Паспорт учреждения"], ["#/years", "Учебный год", "manage"]]],
-    ["Управление", [["#/admin", "Администрирование", "admin"]]],
+    ["Управление", [["#/admin", "Администрирование", "admin"], ["#/rios", "Обмен с РИОС", "rios"]]],
     ["Справка", [["#/help", "Как пользоваться"], ["#/about", "О программе"]]],
   ];
   var NAV_DEPT = [
@@ -476,6 +494,9 @@
     try { var v = JSON.parse(localStorage.getItem("sg_nav_closed") || "null"); if (Array.isArray(v)) return v; } catch (e) { /* нет */ }
     return ["Справка"];
   }
+  // 2.0: точки подключения модуля v20.js (уведомления, заметки, комментарии, планшет)
+  var HOOKS = S.hooks = { shell: [], home: [], adminTabs: [], cell: [], name: [], card: [], boot: [] };
+  function runHooks(k) { var args = Array.prototype.slice.call(arguments, 1); (HOOKS[k] || []).forEach(function (f) { try { f.apply(null, args); } catch (e) { console.error(e); } }); }
   function renderShell() {
     var u = S.me.user;
     var nav = h("nav", { class: "nav" });
@@ -493,7 +514,13 @@
         if (it[2] === "all") return u.can_manage || u.role === "viewer";
         if (it[2] === "journal") return journalOn();
         if (it[2] === "pulse") return true;
+        if (isPro() && it[0] === "#/cards") return false;   // табели для родителей — только в школе
+        if (it[2] === "pro") return isPro();
+        if (it[2] === "pro_manage") return isPro() && u.can_manage;
+        if (it[2] === "chair") return isPro() && (u.role === "chair" || u.can_manage || u.role === "viewer");
         if (it[2] === "classroom") return u.can_manage || (u.own_classes || []).length > 0;
+        if (it[2] === "rios") return u.can_admin && S.me.country !== "RU" && !isPro();
+        if (it[2] === "library") return !!u.library_on && (u.can_manage || u.can_admin || u.role === "workspace" || u.role === "viewer" || (u.own_classes || []).length > 0);
         return true;
       });
       if (!items.length) return;
@@ -536,7 +563,8 @@
     clear($app).appendChild(h("div", { class: "shell" }, tabbar,
       h("aside", { class: "side" },
         h("div", { class: "brand" }, h("img", { src: "icon.svg", alt: "" }), h("div", null, h("b", null, "SchoolGrade"), h("small", null, S.me.school["Наименование"] || "учёт успеваемости"))),
-        h("button", { type: "button", class: "spot-btn", onclick: function () { spotlight(); } }, SG.ico("magnifying-glass", "mr"), h("span", null, "Поиск"), h("kbd", null, "Ctrl K")),
+        h("div", { class: "side-tools" }, h("button", { type: "button", class: "spot-btn", onclick: function () { spotlight(); } }, SG.ico("magnifying-glass", "mr"), h("span", null, "Поиск"), h("kbd", null, "Ctrl K")),
+          h("span", { class: "notif-slot" })),
         nav,
         u.can_manage && !deptMode() ? h("div", { style: { padding: "8px 12px" } }, h("button", { class: "danger", style: { width: "100%" }, onclick: emergencyDialog }, SG.ico("bullhorn", "mr"), "Экстренное оповещение")) : null,
         h("div", { class: "who" }, h("div", null, u.full_name || u.login), h("div", null, u.role_name),
@@ -545,8 +573,9 @@
             h("a", { href: "javascript:void 0", style: { fontWeight: "600" }, onclick: supportDialog }, SG.ico("headset", "nv"), "Техподдержка"), h("br"), h("a", { href: "#/appearance" }, "Оформление"), " · ", h("a", { href: "#/password" }, "Сменить пароль"), " · ",
             h("a", { href: "javascript:void 0", onclick: safe(async function () { await POST("/api/logout"); S.me = null; renderLogin(); }) }, "Выход")))),
       $main));
+    runHooks("shell", $app);
   }
-  window.addEventListener("hashchange", function () { if (S.me) route(); });
+  window.addEventListener("hashchange", function () { if (S.me) { route(); runHooks("shell", $app); } });
 
   // ===================================================================== техподдержка СЮП (2.0)
   function supportUrl() {
@@ -775,6 +804,7 @@
     }
     if (!S.year) return;
     await loadPeriods();
+    runHooks("home", $main);
     var tiles = h("div", { class: "tiles" });
     $main.appendChild(tiles);
     var classes = await GET("/api/classes", { year_id: yid() });
@@ -1451,7 +1481,9 @@
         inp.addEventListener("keydown", function (e) { navKey(e, inputs, ri, ci); });
         inputs[ri] = inputs[ri] || [];
         inputs[ri][ci] = inp;
-        cells.push(h("td", { class: "c" }, inp));
+        var td = h("td", { class: "c" }, inp);
+        runHooks("cell", inp, td, { J: J, l: l, s: s, key: key, canEdit: canLesson(l) && !s.left, reload: reload });
+        cells.push(td);
       });
       var fin = (J.finals[s.id + "_" + (J.period ? J.period.kind : "")] || {}).value || "";
       var finInp = h("input", { value: fin, class: lvClass(fin), disabled: !edit || !J.period || !!s.left, title: "Отметка за период — сохраняется в «Итоговые отметки»" });
@@ -1467,8 +1499,10 @@
         pcCell = h("td", { class: "c pc-col" + (pi.ov.length ? " pc-ov" : ""), title: (pi.pc ? "ПК: " + pi.pc : "ПК не назначен") + (pi.ov.length ? "\nНа отдельных уроках:\n" + pi.ov.join("\n") : ""),
           onclick: function () { if (PCS && (J.can_edit || subOnly)) PCS.seatDialog(J, reload, null, canLesson); } }, pi.pc + (pi.ov.length ? "*" : ""));
       }
-      rows.push(h("tr", { class: s.left ? "left" : "" }, h("td", { class: "num" }, ri + 1), h("td", { class: "nm", title: s.name + (s.pe_group ? " · физкультура: " + s.pe_group : "") + (s.left ? " · выбыл" + (s.date_out ? " " + fmtShort(s.date_out) : "") : "") }, s.name, J.multi_class && s.class ? h("small", { class: "muted", style: { marginLeft: "6px" } }, s.class) : null, s.left ? h("small", { class: "muted", style: { marginLeft: "6px" } }, "(выбыл)") : null), pcCell, cells,
+      var nmTd;
+      rows.push(h("tr", { class: s.left ? "left" : "" }, h("td", { class: "num" }, ri + 1), nmTd = h("td", { class: "nm", title: s.name + (s.pe_group ? " · физкультура: " + s.pe_group : "") + (s.left ? " · выбыл" + (s.date_out ? " " + fmtShort(s.date_out) : "") : "") }, s.name, J.multi_class && s.class ? h("small", { class: "muted", style: { marginLeft: "6px" } }, s.class) : null, s.left ? h("small", { class: "muted", style: { marginLeft: "6px" } }, "(выбыл)") : null), pcCell, cells,
         monthMode ? null : sumCells.cnt, monthMode ? null : sumCells.avg, sumCells.abs, monthMode ? null : sumCells.sug, monthMode ? null : h("td", { class: "fin c" }, finInp)));
+      runHooks("name", nmTd, { J: J, s: s });
     });
     area.appendChild(h("div", { class: "tw jr-wrap" }, h("table", { class: "jr" }, h("thead", null, tr), h("tbody", null, rows))));
     area.appendChild(h("div", { class: "hint" }, "Ввод: 1–" + scaleMax() + (a.dual ? ", двойная отметка 9/8 (можно 9.8 или 9,8)" : "") + ", н (отсутствовал), зач, незач, осв. Причина пропуска: нб — по болезни, ну — по уважительной, нн — без уважительной (классный руководитель может указать причину за весь день). Перемещение — стрелки, Enter — вниз. Щелчок по дате — тема урока, д/з, вид работы. ",
@@ -2010,9 +2044,14 @@
     var classes = await GET("/api/classes", { year_id: yid() });
     var staff = u.can_manage ? await GET("/api/staff") : [];
     var staffOpts = [["", "—"]].concat(staff.filter(function (s) { return s.active; }).map(function (s) { return [s.id, s.short]; }));
+    if (u.can_manage) await loadUnits();
     function classDialog(c) {
-      var f = buildForm([{ k: "grade", label: "Параллель (1–11)", type: "number" }, { k: "letter", label: "Буква" }, { k: "teacher_id", label: "Классный руководитель", type: "select", options: staffOpts },
-        { k: "profile", label: "Профиль / особенности" }, { k: "shift", label: "Смена", type: "number" }, { k: "room", label: "Кабинет" }], c || { shift: 1 });
+      var CF = isPro()
+        ? [{ k: "grade", label: "Курс", type: "number" }, { k: "letter", label: "Название группы (например, ПИ-21)" }, { k: "faculty_id", label: S.me.unit_names.faculty, type: "select", options: unitOpts("faculty") },
+          { k: "teacher_id", label: "Куратор", type: "select", options: staffOpts }, { k: "profile", label: "Специальность" }, { k: "shift", label: "Смена", type: "number" }, { k: "room", label: "Аудитория" }]
+        : [{ k: "grade", label: "Параллель (1–11)", type: "number" }, { k: "letter", label: "Буква" }, { k: "teacher_id", label: "Классный руководитель", type: "select", options: staffOpts },
+          { k: "profile", label: "Профиль / особенности" }, { k: "shift", label: "Смена", type: "number" }, { k: "room", label: "Кабинет" }];
+      var f = buildForm(CF, c || { shift: 1 });
       var b = [{ text: "Сохранить", cls: "pri", fn: async function () {
         var v = f.values(); v.year_id = yid();
         if (c) await PUT("/api/classes/" + c.id, v); else await POST("/api/classes", v);
@@ -2223,7 +2262,15 @@
     var date = h("input", { type: "date", value: new Date().toISOString().slice(0, 10) });
     var to = sel([["", "— выбывает из учреждения —"]].concat(classes.filter(function (x) { return x.id !== c.id; }).map(function (x) { return [x.id, "перевод в " + x.name + " класс"]; })), "");
     var reason = h("input", { placeholder: "напр. смена места жительства, приказ № …" });
-    modal("Выбытие / перевод: " + s.last_name + " " + s.first_name, h("div", { class: "form" }, field("Дата", date), field("Куда", to), field("Основание", reason, "wide")),
+    var debts = h("div");   // 2.0: долги перед библиотекой из SchoolLibrary
+    GET("/api/library/student/" + s.id).then(function (r) {
+      var d = r && r.debts; if (!d) return;
+      var items = d.textbooks.map(function (b) { return b.title + (b.state === "lost" ? " (утерян, не возмещён)" : ""); })
+        .concat(d.overdue.map(function (b) { return b.title + " (срок " + fmtDate(b.due) + ")"; }));
+      debts.appendChild(h("div", { class: "warnbox", style: { marginTop: "10px" } }, h("b", null, SG.ico("book", "mr"), "Не сдано в библиотеку: "), items.join("; "),
+        r.state && r.state.received ? h("div", { class: "muted" }, "Сведения SchoolLibrary от " + r.state.received) : null));
+    }).catch(function () { });
+    modal("Выбытие / перевод: " + s.last_name + " " + s.first_name, h("div", null, h("div", { class: "form" }, field("Дата", date), field("Куда", to), field("Основание", reason, "wide")), debts),
       [{ text: "Провести", cls: "pri", fn: async function () {
         await POST("/api/classes/" + c.id + "/leave", { student_id: s.id, date: date.value, to_class_id: to.value, left_school: !to.value, reason: reason.value }); route();
       } }]);
@@ -2247,12 +2294,16 @@
     var f = buildForm(visibleForm(STUDENT_FORM()), data);
     var body = h("div", null, f, hist.length ? h("div", null, h("h3", null, "Движение по классам"),
       hist.map(function (x) { return h("div", { class: "muted" }, x.year + ": " + x.class_name + " класс" + (x.date_in ? ", с " + fmtDate(x.date_in) : "") + (x.date_out ? " по " + fmtDate(x.date_out) : "") + (x.note ? " (" + x.note + ")" : "") + (x.year_result ? " — " + x.year_result : "")); })) : null,
-      h("div", { class: "hint" }, "Обработка персональных данных осуществляется в соответствии с Законом Республики Беларусь от 07.05.2021 № 99-З «О защите персональных данных». Просмотр карточки фиксируется в журнале действий."));
+      h("div", { class: "hint" }, "Обработка персональных данных осуществляется в соответствии с " + (S.me.country === "RU" ? "Федеральным законом от 27.07.2006 № 152-ФЗ «О персональных данных»" : "Законом Республики Беларусь от 07.05.2021 № 99-З «О защите персональных данных»") + ". Просмотр карточки фиксируется в журнале действий."));
     var btns = canEdit ? [{ text: "Сохранить", cls: "pri", fn: async function () {
       var v = f.values(); if (!v.last_name) throw new Error("Укажите фамилию");
       if (sid) await PUT("/api/students/" + sid, v); else { v.class_id = cid; await POST("/api/students", v); }
       toast("Сохранено"); after && after();
     } }] : [];
+    if (sid && isPro()) btns.unshift({ text: "Зачётная книжка", fn: function () { location.hash = "#/recordbook?sid=" + sid; } });
+    if (sid && window.SG_EXT20_API && SG_EXT20_API.riosCard && (S.me.user.can_manage || S.me.user.can_admin) && S.me.country !== "RU")
+      btns.unshift({ text: "РИОС", fn: function () { SG_EXT20_API.riosCard("students", sid, ((data.last_name || "") + " " + (data.first_name || "")).trim()); return false; } });
+    if (sid && HOOKS.card.length) btns.unshift({ text: "Заметки", fn: function () { runHooks("card", sid, ((data.last_name || "") + " " + (data.first_name || "")).trim()); } });
     if (sid && S.me.user.can_admin) btns.push({ text: "Удалить из базы", cls: "danger", fn: async function () {
       if (!confirmBox("Удалить учащегося и ВСЕ его отметки из базы? Для выбывших используйте «Выбытие / перевод».")) return false;
       await DEL("/api/students/" + sid); after && after();
@@ -2293,9 +2344,11 @@
       { k: "hire_date", label: "Дата приёма на работу", type: "date" }, { k: "phone", label: "Телефон" }, { k: "email", label: "Эл. почта" },
       { k: "pc_skill", label: "Владение ПК", type: "list", options: ["базовое", "уверенное", "продвинутое"] }, { k: "active", label: "Работает", type: "check", def: true },
       { k: "note", label: "Примечание", type: "textarea", wide: true }];
+    if (isPro()) { await loadUnits(); FORM.splice(4, 0, { k: "chair_id", label: S.me.unit_names.chair, type: "select", options: unitOpts("chair") }); }
     var dlg = function (s) {
       var f = buildForm(visibleForm(FORM), s || {});
       var b = [{ text: "Сохранить", cls: "pri", fn: async function () { if (s) await PUT("/api/staff/" + s.id, f.values()); else await POST("/api/staff", f.values()); route(); } }];
+      if (s && window.SG_EXT20_API && SG_EXT20_API.riosCard && S.me.country !== "RU") b.unshift({ text: "РИОС", fn: function () { SG_EXT20_API.riosCard("staff", s.id, s.last_name + " " + (s.first_name || "")); return false; } });
       if (s) b.push({ text: "Удалить", cls: "danger", fn: async function () { if (!confirmBox("Удалить сотрудника? Лучше снять отметку «Работает».")) return false; await DEL("/api/staff/" + s.id); route(); } });
       modal(s ? "Сотрудник" : "Новый сотрудник", f, b);
     };
@@ -2423,7 +2476,7 @@
     head("Учебный год", "Учебные годы, сроки четвертей, закрытие периодов, перевод учащихся");
     var ys = await GET("/api/years");
     var ny = h("input", { type: "number", value: new Date().getMonth() >= 7 ? new Date().getFullYear() : new Date().getFullYear() - 1, style: { width: "90px" } });
-    var sc = sel([["quarters", "четверти"], ["halves", "полугодия"]], "quarters");
+    var sc = sel([["quarters", "четверти"], ["halves", "полугодия"]], isPro() ? "halves" : "quarters");
     $main.appendChild(h("div", { class: "card" }, h("div", { class: "bar" }, h("b", null, "Новый учебный год, начиная с"), ny, sc,
       h("button", { class: "pri", onclick: safe(async function () { await POST("/api/years", { start_year: ny.value, scheme: sc.value }); S.me = await GET("/api/me"); S.year = S.year || S.me.current_year; renderShell(); route(); }) }, "Создать"))));
     ys.forEach(function (y) {
@@ -2725,6 +2778,7 @@
     var tabs = [["users", "Пользователи", "users"], ["features", "Функции программы", "toggle-on"], ["rules", "Настройки и правила", "sliders"], ["fields", "Тип и поля", "building-columns"],
       ["refs", "Справочники", "book-bookmark"], ["transfer", "Перенос данных", "right-left"], ["startschool", "Импорт из «Старт ШКОЛА»", "upload", "startschool"], ["schooltest", "Связь с SchoolTest", "link", "schooltest"],
       ["https", "HTTPS и адрес", "certificate"], ["backup", "Резервные копии", "database"], ["audit", "Журнал действий", "clipboard-list"]];
+    HOOKS.adminTabs.forEach(function (x) { if (!deptMode() || x.dept) tabs.push([x.id, x.title, x.icon]); });
     if (deptMode()) tabs = tabs.filter(function (t) { return t[0] !== "startschool"; });
     // вкладки отключённых функций не показываются (включить их снова можно во «Функциях программы»)
     tabs = tabs.filter(function (t) { return !t[3] || featOn(t[3]); });
@@ -2733,14 +2787,28 @@
       return h("a", { href: "javascript:void 0", class: tab === t[0] ? "on" : "", onclick: function () { params.tab = t[0]; setParams(params); route(); } }, SG.ico(t[2]), t[1]);
     })));
     if (tab === "https") { await tabHttps($main); return; }
+    var hookTab = HOOKS.adminTabs.filter(function (x) { return x.id === tab; })[0];
+    if (hookTab) { await hookTab.render($main, params); return; }
     if (tab === "users") {
       var users = await GET("/api/users"), staff = await GET("/api/staff");
+      await loadUnits();
       var roleOpts = Object.keys(S.me.roles).map(function (k) { return [k, S.me.roles[k]]; });
       var dlg = function (u) {
         var f = buildForm([{ k: "login", label: "Логин" }, { k: "full_name", label: "Имя для отображения" }, { k: "role", label: "Роль", type: "select", options: roleOpts },
           { k: "password", label: u ? "Новый пароль (если нужно сбросить)" : "Пароль", type: "password" },
           { k: "active", label: "Активен", type: "check", def: true }], u || { role: "teacher" });
         if (u) f.querySelector("input").disabled = true;
+        // 2.0: подразделение декана (факультет) и заведующего кафедрой
+        var unitSel = sel([["", "—"]], u && u.unit_id), unitLbl = field("Подразделение", unitSel);
+        var fillUnits = function () {
+          var r = f.inputs.role.value, kind = r === "dean" ? "faculty" : r === "chair" ? "chair" : "";
+          unitLbl.style.display = kind && isPro() ? "" : "none";
+          var cur = unitSel.value || (u && u.unit_id) || "";
+          clear(unitSel); unitOpts(kind || "faculty").forEach(function (o) { unitSel.appendChild(h("option", { value: o[0] }, o[1])); });
+          unitSel.value = cur;
+        };
+        f.appendChild(unitLbl); f.inputs.role.addEventListener("change", fillUnits); fillUnits();
+        if (!isPro()) Array.prototype.forEach.call(f.inputs.role.options, function (o) { if (o.value === "dean" || o.value === "chair") o.hidden = true; });
         var linked = (u && u.staff_ids) || [];
         var staffBox = h("div", { style: { maxHeight: "180px", overflow: "auto", border: "1px solid #ddd", borderRadius: "5px", padding: "6px", columns: "2" } },
           staff.filter(function (s) { return s.active; }).map(function (s) {
@@ -2752,6 +2820,7 @@
           h("div", { class: "hint" }, "При первом входе пользователь обязан сменить пароль.")),
           [{ text: "Сохранить", cls: "pri", fn: async function () {
             var v = f.values();
+            v.unit_id = unitSel.value || null;
             v.staff_ids = Array.prototype.map.call(staffBox.querySelectorAll("input:checked"), function (i) { return +i.value; });
             if (u) await PUT("/api/users/" + u.id, v); else await POST("/api/users", v); route();
           } }].concat(u ? [{ text: "Удалить", cls: "danger", fn: async function () { if (!confirmBox("Удалить пользователя?")) return false; await DEL("/api/users/" + u.id); route(); } }] : []));
@@ -2804,7 +2873,9 @@
         var cs = sel([["BY", "Беларусь"], ["RU", "Россия"]], S.me.country || "BY");
         $main.appendChild(h("div", { class: "card" }, h("h2", { style: { marginTop: 0 } }, "Страна"),
           h("div", { class: "bar" }, cs, h("button", { class: "pri", onclick: safe(async function () {
-            await PUT("/api/country", { country: cs.value }); S.me = await GET("/api/me"); toast("Сохранено"); renderShell(); route();
+            await PUT("/api/country", { country: cs.value }); S.me = await GET("/api/me"); toast("Сохранено");
+            if (window.I18N && I18N.setTerms && I18N.setTerms(S.me.terms)) return;
+            renderShell(); route();
           }) }, "Сохранить страну")),
           h("div", { class: "hint" }, "От страны зависят списки справочников (типы учреждений, формы обучения, предметы) и формы отчётов.")));
       })();
@@ -2813,9 +2884,21 @@
           (function () { var s = sel(S.me.org_types.map(function (o) { return [o.code, o.name]; }), S.me.org_type);
             return h("span", null, s, " ", h("button", { class: "pri", onclick: safe(async function () {
               if (!confirmBox("Изменить тип организации на «" + s.options[s.selectedIndex].text + "»?")) return;
-              await PUT("/api/org_type", { org_type: s.value }); S.me = await GET("/api/me"); renderShell(); route();
+              await PUT("/api/org_type", { org_type: s.value }); S.me = await GET("/api/me");
+              if (window.I18N && I18N.setTerms && I18N.setTerms(S.me.terms)) return;
+              renderShell(); route();
             }) }, "Сохранить тип")); })()),
-        h("div", { class: "hint" }, "От типа зависит набор предметов типового плана и, для отдела образования, особый режим (только своды по школам).")));
+        h("div", { class: "hint" }, "От типа зависит набор предметов типового плана и, для отдела образования, особый режим (только своды по школам). Колледж и ВУЗ меняют термины (группа, курс, преподаватель, куратор, семестр) и добавляют факультеты, кафедры и сессию.")));
+      (function () {
+        var sw = S.me.student_words || {}, ws = sel(Object.keys(sw).map(function (k) { return [k, sw[k]]; }), S.me.student_word || "auto");
+        $main.appendChild(h("div", { class: "card" }, h("h2", { style: { marginTop: 0 } }, "Как называть обучающихся"),
+          h("div", { class: "bar" }, ws, h("button", { class: "pri", onclick: safe(async function () {
+            await PUT("/api/student_word", { word: ws.value }); S.me = await GET("/api/me"); toast("Сохранено");
+            if (window.I18N && I18N.setTerms && I18N.setTerms(S.me.terms)) return;
+            renderShell(); route();
+          }) }, "Сохранить")),
+          h("div", { class: "hint" }, "По виду учреждения: школа и колледж в Беларуси — «учащиеся», ВУЗ и учреждения России — «студенты». Название меняется во всём интерфейсе; введённые данные не меняются.")));
+      })();
       var hf = S.me.hidden_fields, labels = fieldLabels();
       function hideCard(table, title) {
         var box = h("div", { style: { columns: "3" } }, S.me.hideable[table].map(function (fk) {
@@ -3600,7 +3683,8 @@
     var args = function () { return { year_id: yid(), from: from.value, to: to.value, class_id: cs.value, all: all.checked ? 1 : "" }; };
     $main.appendChild(h("div", { class: "bar" }, field("с", from), field("по", to), cs, h("label", null, all, " все нагрузки"),
       h("button", { class: "pri", onclick: safe(go) }, "Сформировать"), h("button", { onclick: function () { download("/api/reports/monitor", Object.assign(args(), { format: "xlsx" })); } }, "Excel"),
-      h("button", { onclick: function () { printDoc(); } }, SG.ico("print", "mr"), "Печать")));
+      h("button", { onclick: function () { printDoc(); } }, SG.ico("print", "mr"), "Печать"),
+      h("a", { class: "btn", href: "#/monitor_teachers" }, SG.ico("users", "mr"), "Сводка по учителям за неделю")));
     $main.appendChild(area);
     async function go() { var a = args(); params = Object.assign({}, a); setParams(params); clear(area).appendChild(reportTable(await GET("/api/reports/monitor", a))); }
     safe(go)();
@@ -3946,7 +4030,7 @@
     if (typeof b === "string") return b;
     return [].concat(b.ol || [], b.ul || [], b.note || [], b.warn || [], b.go ? [b.go[1]] : []).join(" ");
   }
-  var HELP_ICONS = { start: "rocket", journal: "book-open", ktp: "list-check", classes: "school", teacher: "chalkboard-user", schedule: "calendar-days", analysis: "chart-pie", admin: "gears", network: "network-wired", kiosk: "display", pulse: "bolt", tests: "square-check", faq: "circle-question" };
+  var HELP_ICONS = { college: "graduation-cap", start: "rocket", journal: "book-open", ktp: "list-check", classes: "school", teacher: "chalkboard-user", schedule: "calendar-days", analysis: "chart-pie", admin: "gears", network: "network-wired", kiosk: "display", pulse: "bolt", tests: "square-check", faq: "circle-question" };
   ROUTES.help = async function (params) {
     var H = (window.I18N && I18N.lang() === "be" && window.SG_HELP_BE) || window.SG_HELP || [];
     head("Как пользоваться", "Руководство пользователя SchoolGrade — по разделам (вкладки) и с поиском по всему тексту");
@@ -3983,7 +4067,7 @@
             var el = area.querySelectorAll(".help-sec")[i]; if (el && el.scrollIntoView) el.scrollIntoView({ behavior: "smooth", block: "start" }); } }, sec.title);
         })));
       }
-      cat.sections.forEach(function (sec) { area.appendChild(sectionCard(cat, sec, false)); });
+      cat.sections.forEach(function (sec) { var sc = sectionCard(cat, sec, false); if (cat.id === "college") sc.setAttribute("data-noterms", "1"); area.appendChild(sc); });
     }
     q.oninput = function () { params.q = q.value; setParams(params); draw(); };
     draw();
@@ -4001,6 +4085,15 @@
     });
     return h("label", { class: "pill", title: "Разрешить двойные отметки (например, 9/8) по этому предмету. В расчётах — две отметки. Переключают администратор, заместитель директора, классный руководитель" }, cb, " двойные отметки 9/8");
   }
+  if (window.SG_COLLEGE) window.SG_COLLEGE({ S: S, h: h, clear: clear, toast: toast, GET: GET, POST: POST, PUT: PUT, DEL: DEL, safe: safe, sel: sel,
+    field: field, modal: modal, head: head, setParams: setParams, ROUTES: ROUTES, confirmBox: confirmBox, route: route, yid: yid, isPro: isPro,
+    buildForm: buildForm, loadUnits: loadUnits, unitOpts: unitOpts, printDoc: typeof printDoc === "function" ? printDoc : null, getMain: function () { return $main; } });
+  if (window.SG_V20) window.SG_V20({ S: S, h: h, clear: clear, toast: toast, GET: GET, POST: POST, PUT: PUT, DEL: DEL, safe: safe, sel: sel, field: field,
+    modal: modal, head: head, setParams: setParams, ROUTES: ROUTES, confirmBox: confirmBox, route: route, yid: yid, reportTable: reportTable,
+    download: download, kindsOf: kindsOf, curKind: curKind, loadPeriods: loadPeriods, fmtDate: fmtDate, getMain: function () { return $main; } });
+  if (window.SG_EXT20) window.SG_EXT20({ S: S, h: h, clear: clear, toast: toast, GET: GET, POST: POST, PUT: PUT, DEL: DEL, safe: safe, sel: sel, field: field,
+    modal: modal, head: head, setParams: setParams, ROUTES: ROUTES, confirmBox: confirmBox, route: route, reportTable: reportTable,
+    download: download, fmtDate: fmtDate, pickFile: pickFile, fileToB64: fileToB64, getMain: function () { return $main; } });
   if (window.SG_PULSE) window.SG_PULSE({ S: S, h: h, clear: clear, toast: toast, GET: GET, POST: POST, PUT: PUT, DEL: DEL, safe: safe, sel: sel, field: field,
     modal: modal, head: head, setParams: setParams, ROUTES: ROUTES, confirmBox: confirmBox, getMain: function () { return $main; } });
   boot();

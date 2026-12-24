@@ -239,6 +239,8 @@ def run_gui(app, srv, cfg, data_dir):
             if st["app"]:
                 st["app"].stopped = True
                 st["app"].db.close()
+            if st.get("tray"):
+                st["tray"].stop()
             root.destroy()
 
     def check_updates():
@@ -392,6 +394,14 @@ def run_gui(app, srv, cfg, data_dir):
         upd.check(True)
     root.after(2500, silent_check)
     root.protocol("WM_DELETE_WINDOW", quit_app)
+    # 2.0: запущено просто как exe (без автозапуска) — при сворачивании окно уходит с панели задач в значок у часов
+    try:
+        from . import tray as _tray
+        st["tray"] = _tray.attach_window(root, APP_NAME, os.path.join(resource_dir(), "icon.ico"),
+                                         lambda: st["app"] is not None and not service_on(),
+                                         {"open": open_browser, "support": support, "quit": quit_app})
+    except Exception:  # noqa — без значка окно просто сворачивается как обычно
+        st["tray"] = None
     def tick():
         refresh_svc()
         root.after(5000, tick)

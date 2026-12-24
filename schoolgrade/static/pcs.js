@@ -164,9 +164,14 @@ window.SG_PCS = function (A) {
       var iw = h("input", { type: "number", min: 0.5, max: 40, step: 0.5, value: it.w, disabled: !edit, style: { width: "64px" } });
       var ih = h("input", { type: "number", min: 0.5, max: 30, step: 0.5, value: it.h, disabled: !edit, style: { width: "64px" } });
       iw.onchange = ih.onchange = function () { it.w = clamp(snap(+iw.value || 1), 0.5, plan.w); it.h = clamp(snap(+ih.value || 1), 0.5, plan.h); it.x = clamp(it.x, 0, plan.w - it.w); it.y = clamp(it.y, 0, plan.h - it.h); redraw(); };
+      var isPc = it.t === "pc" || it.t === "teacher";
+      var net = isPc ? h("input", { value: it.net || "", maxlength: 63, disabled: !edit, placeholder: "например, KAB12-PC05" }) : null;
+      if (net) net.oninput = function () { it.net = net.value.replace(/[^\w.\-]+/g, ""); };
       side.appendChild(h("div", { class: "form" },
         A.field("Объект", h("b", null, (KINDS[it.t] || {}).name)),
-        A.field(it.t === "pc" || it.t === "teacher" ? "Обозначение ПК" : "Подпись", lab),
+        A.field(isPc ? "Обозначение ПК" : "Подпись", lab),
+        isPc ? A.field("Сетевое имя (необязательно)", net) : null,
+        isPc ? h("p", { class: "hint" }, "Имя компьютера в сети: SchoolTest сверит, за каким ПК ученик проходил тест.") : null,
         A.field("Ширина × глубина (клеток)", h("span", null, iw, " × ", ih))));
       if (edit) side.appendChild(h("div", { class: "bar" },
         h("button", { onclick: function () { var c = JSON.parse(JSON.stringify(it)); var p = free(c.w, c.h); c.x = p.x; c.y = p.y; if (c.t === "pc") c.label = nextLabel(plan.items, prefix.value); plan.items.push(c); cur = plan.items.length - 1; redraw(); } }, ico("copy", "mr"), "Копия"),
@@ -230,7 +235,7 @@ window.SG_PCS = function (A) {
           onPick: canEdit() ? function (idx, it) { if (it.t !== "pc" && it.t !== "teacher") return; st.pick = it.label; st.pickIdx = idx; draw(); } : null });
       } else {
         clear(planBox);
-        planBox.appendChild(h("div", { class: "muted", style: { padding: "12px" } }, D.room ? "У кабинета «" + D.room.name + "» ещё нет плана. Обозначения ПК можно ввести вручную; план рисует администрация в справочнике кабинетов." :
+        planBox.appendChild(h("div", { class: "muted", style: { padding: "12px" } }, D.room ? "У кабинета «" + D.room.name + "» ещё нет плана. Обозначения ПК можно ввести вручную или нарисовать план кнопкой «План кабинета»." :
           "Выберите кабинет. Без плана обозначения ПК вводятся вручную."));
       }
       clear(info);
@@ -268,11 +273,41 @@ window.SG_PCS = function (A) {
       });
       draw();
     }
+    // 2.0: печать рассадки — план кабинета на листе A4 (альбомный), у каждого ПК фамилия и инициалы
+    function printSeats() {
+      var D = st.D, who = {};
+      D.students.forEach(function (s) { var p = eff(s.id); if (p) (who[p] = who[p] || []).push(initials(s.name)); });
+      var esc = function (x) { return String(x == null ? "" : x).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); };
+      var lessonTxt = st.mode === "perm" ? "постоянная рассадка" : ("урок " + modeSel.options[modeSel.selectedIndex].text.replace(/^Только на урок /, ""));
+      var html = "<!DOCTYPE html><html><head><meta charset='utf-8'><title>Рассадка</title><style>@page{size:A4 landscape;margin:10mm}" +
+        "body{font:12px Arial,sans-serif;margin:0}h1{font-size:16px;margin:0 0 4px}.sub{margin-bottom:8px;color:#333}" +
+        ".plan{position:relative;border:1.5px solid #000;margin-bottom:10px}.it{position:absolute;border:1px solid #555;box-sizing:border-box;padding:2px;overflow:hidden;font-size:10px}" +
+        ".pc b{display:block;font-size:11px}.board{background:#ddd}.lst{columns:3;font-size:11px}</style></head><body>";
+      html += "<h1>Рассадка по ПК: " + esc(a.class_name) + " · " + esc(a.subject) + (a.group_name ? " (" + esc(a.group_name) + ")" : "") + "</h1>";
+      html += "<div class='sub'>Кабинет: " + esc(D.room ? D.room.name : "—") + " · " + esc(lessonTxt) + " · дата печати: " + new Date().toLocaleDateString("ru-RU") + "</div>";
+      if (D.plan && D.plan.w) {
+        var k = Math.min(1050 / D.plan.w, 520 / D.plan.h);
+        html += "<div class='plan' style='width:" + Math.round(D.plan.w * k) + "px;height:" + Math.round(D.plan.h * k) + "px'>";
+        D.plan.items.forEach(function (it) {
+          var names = (it.t === "pc" || it.t === "teacher") ? (who[it.label] || []) : [];
+          html += "<div class='it " + it.t + "' style='left:" + Math.round(it.x * k) + "px;top:" + Math.round(it.y * k) + "px;width:" + Math.round(it.w * k) + "px;height:" + Math.round(it.h * k) + "px'>" +
+            (it.label ? "<b>" + esc(it.label) + "</b>" : (KINDS[it.t] && it.w * it.h >= 1 ? esc(KINDS[it.t].name) : "")) + names.map(esc).join("<br>") + "</div>";
+        });
+        html += "</div>";
+      }
+      html += "<div class='lst'>" + D.students.map(function (s, i) { return (i + 1) + ". " + esc(s.name) + " — " + esc(eff(s.id) || "—"); }).join("<br>") + "</div>";
+      html += "<script>window.onload=function(){window.print()}<\/script></body></html>";
+      var w = window.open("", "_blank");
+      if (!w) { toast("Разрешите всплывающие окна для печати", true); return; }
+      w.document.open(); w.document.write(html); w.document.close();
+    }
     await load(0);
     dialog("Рассадка по ПК: " + a.class_name + " · " + a.subject + (a.group_name ? " (" + a.group_name + ")" : ""), h("div", null, dl,
       h("div", { class: "bar" }, modeSel, h("span", null, "Кабинет:"), roomSel,
         h("button", { onclick: autoFill, title: "Посадить учащихся без ПК за свободные ПК по порядку" }, ico("wand-magic-sparkles", "mr"), "Заполнить по порядку"),
-        h("button", { onclick: function () { st.D.students.forEach(function (s) { if (st.values[s.id]) { st.values[s.id] = ""; st.dirty[s.id] = 1; } }); draw(); } }, "Очистить")),
+        h("button", { onclick: function () { st.D.students.forEach(function (s) { if (st.values[s.id]) { st.values[s.id] = ""; st.dirty[s.id] = 1; } }); draw(); } }, "Очистить"),
+        h("button", { onclick: printSeats, title: "План кабинета с фамилиями на листе A4" }, ico("print", "mr"), "Печать"),
+        h("button", { title: "Нарисовать или изменить план кабинета", onclick: function () { if (st.D.room) planDialog(st.D.room, function () { load(st.D.room.id); }); else toast("Сначала выберите кабинет", true); } }, ico("pen", "mr"), "План кабинета")),
       info, h("div", { class: "pc-wrap" }, h("div", { class: "pc-scroll" }, planBox), list)),
       [{ text: "Сохранить", cls: "pri", fn: async function () {
         if (!canEdit()) return;
