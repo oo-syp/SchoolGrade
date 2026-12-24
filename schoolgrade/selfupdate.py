@@ -69,7 +69,14 @@ def check(app, repo, current, timeout=8, opener=None, arch=None):
         raise UpdateError("Не удалось связаться с GitHub. Проверьте подключение к интернету. (%s)" % e)
     latest = (info.get("tag_name") or "").lstrip("vV")
     asset = pick_asset(info.get("assets"), app, arch or arch_name())
+    sign_assets = {}
+    for a in info.get("assets") or []:
+        nm = str(a.get("name", ""))
+        if nm in ("SHA256SUMS.txt", "SHA256SUMS.sig"):
+            sign_assets[nm] = a.get("browser_download_url")
     return {"latest": latest, "newer": bool(latest) and version_tuple(latest) > version_tuple(current),
+            "sums_url": sign_assets.get("SHA256SUMS.txt"), "sig_url": sign_assets.get("SHA256SUMS.sig"),
+            "digest": (asset or {}).get("digest") or "",
             "name": info.get("name") or latest, "published": (info.get("published_at") or "")[:10],
             "notes": (info.get("body") or "").strip(), "url": info.get("html_url") or "https://github.com/%s/releases/latest" % repo,
             "asset": ({"name": asset["name"], "url": asset.get("browser_download_url"), "size": int(asset.get("size") or 0)}
@@ -361,3 +368,28 @@ def launch(script_text, workdir, elevated=False, runner=None, log=None, marker_t
         _note(log, "скрипт не подтвердил старт за %d с" % wait)
         tried.append("скрипт не подтвердил старт")
     raise UpdateError("Скрипт обновления не запустился автоматически. Закройте программу и запустите вручную файл:\n%s" % path)
+
+
+def fetch_small(url, timeout=15, opener=None, limit=256 * 1024):
+    if not url:
+        return b""
+    rq = urllib.request.Request(url, headers={"User-Agent": USER_AGENT % ("updater", "1")})
+    try:
+        with (opener or urllib.request.urlopen)(rq, timeout=timeout) as r:
+            return r.read(limit)
+    except Exception as e:  # noqa
+        raise UpdateError("Не удалось скачать подпись выпуска: %s" % e)
+
+
+def verify(info, zip_path, public_hex=None, opener=None):
+    """2.0: проверка подписи выпуска (SHA-256 + Ed25519). Без подписи обновление не ставится."""
+    from . import updsign
+    if public_hex is None:
+        from .release_key import PUBLIC_KEY as public_hex
+    sums = fetch_small(info.get("sums_url"), opener=opener)
+    sig = fetch_small(info.get("sig_url"), opener=opener)
+    try:
+        updsign.check_file(zip_path, info["asset"]["name"], sums, sig, public_hex, info.get("digest") or None)
+    except updsign.SignError as e:
+        _rm(zip_path)
+        raise UpdateError(str(e))

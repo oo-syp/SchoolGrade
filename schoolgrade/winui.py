@@ -294,7 +294,9 @@ class Updater:
                 def prog(d, t):
                     q.put(("p", d, t))
                 selfupdate.download(info["asset"]["url"], zpath, prog, expected=info["asset"]["size"], cancel=lambda: cancel["v"])
-                q.put(("s", "Проверка и распаковка…"))
+                q.put(("s", "Проверка подписи выпуска…"))
+                selfupdate.verify(info, zpath)
+                q.put(("s", "Распаковка…"))
                 new = selfupdate.stage(zpath, self.app, exe)
                 q.put(("done", new))
             except selfupdate.UpdateError as e:

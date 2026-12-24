@@ -15,7 +15,9 @@
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="app.css">
 <link rel="stylesheet" href="ios.css" id="ios-css">
+<link rel="stylesheet" href="ui.css">
 <script>try{if(localStorage.getItem("sg-design")==="classic"){document.getElementById("ios-css").disabled=true;document.documentElement.setAttribute("data-design","classic")}}catch(e){}</script>
+<script>try{var f=localStorage.getItem("sg-fs"),d=localStorage.getItem("sg-dense");if(f)document.documentElement.setAttribute("data-fs",f);if(d)document.documentElement.setAttribute("data-dense",d)}catch(e){}</script>
 <script>try{var t=localStorage.getItem("sg-theme");if(t==="light"||t==="dark")document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
 </head>
 <body>
@@ -24,11 +26,17 @@
 </div>
 <div id="toast"></div>
 <noscript>Для работы SchoolGrade включите JavaScript. Поддерживаются Chrome, Edge, Firefox, Яндекс.Браузер (в т.ч. последние версии для Windows 7).</noscript>
+<script src="i18n_be.js"></script>
+<script src="i18n.js"></script>
 <script src="icons_data.js"></script>
 <script src="icons.js"></script>
+<script src="ui.js"></script>
+<script src="qr.js"></script>
 <script src="help.js"></script>
+<script src="help_be.js"></script>
 <script src="pulse.js"></script>
 <script src="pcs.js"></script>
+<script src="tour.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

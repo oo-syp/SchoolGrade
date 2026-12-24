@@ -4,6 +4,7 @@ import binascii
 import hashlib
 import hmac
 import os
+import secrets
 import time
 
 ROLES = {
@@ -17,14 +18,6 @@ ROLES = {
 
 SESSION_TTL = 12 * 3600  # 12 часов бездействия
 ITER = 120000
-
-# Системная учётная запись для восстановления доступа. Пароль задан разработчиком,
-# хранится только как необратимый хэш, не отображается в списке пользователей
-# и не может быть изменён или удалён из программы.
-DEV_LOGIN = "DEV"
-DEV_SALT = "7363686f6f6c67726164652d6465762d"
-DEV_HASH = "6d70105460668f15b41cc2027e9dbf8b1073a375a63dd71c2903936f8ed9ec71"
-
 
 def hash_password(password, salt=None):
     if salt is None:
@@ -44,41 +37,40 @@ def password_problem(pw):
     return None
 
 
-def is_dev_login(name):
-    return (name or "").strip().upper() == DEV_LOGIN
+def random_password(n=8):
+    alphabet = "abcdefghjkmnpqrstuvwxyz23456789"
+    return "".join(secrets.choice(alphabet) for _ in range(n))
 
 
 def ensure_admin(db):
-    if db.val("SELECT COUNT(*) FROM users WHERE login<>?", (DEV_LOGIN,)) == 0:
+    # 2.0: скрытая системная запись DEV удалена; доступ восстанавливается кнопкой
+    # «Сбросить пароль» в окне управления сервером (нужен доступ к компьютеру с программой)
+    db.ex("DELETE FROM users WHERE UPPER(login)='DEV' AND full_name='Системная учётная запись'")
+    if db.val("SELECT COUNT(*) FROM users") == 0:
         h, s = hash_password("admin")
         db.ex("INSERT INTO users(login,pw_hash,pw_salt,full_name,role,must_change) VALUES(?,?,?,?,?,1)",
               ("admin", h, s, "Администратор", "admin"))
-    ensure_dev(db)
 
 
-def ensure_dev(db):
-    """Создать/обновить скрытую системную запись DEV. Пароль всегда задаётся
-    встроенным хэшем, поэтому изменить его через программу нельзя."""
-    row = db.one("SELECT id FROM users WHERE login=?", (DEV_LOGIN,))
+def reset_admin(db):
+    """Сброс пароля администратора из окна сервера. Возвращает временный пароль,
+    который нужно сменить при входе."""
+    pw = random_password()
+    h, s = hash_password(pw)
+    row = db.one("SELECT id FROM users WHERE login='admin'")
     if row:
-        db.ex("UPDATE users SET pw_hash=?, pw_salt=?, role='admin', active=1, must_change=0, staff_id=NULL WHERE id=?",
-              (DEV_HASH, DEV_SALT, row["id"]))
+        db.ex("UPDATE users SET pw_hash=?, pw_salt=?, role='admin', active=1, must_change=1 WHERE id=?", (h, s, row["id"]))
     else:
-        db.ex("INSERT INTO users(login,pw_hash,pw_salt,full_name,role,must_change,active) VALUES(?,?,?,?,?,0,1)",
-              (DEV_LOGIN, DEV_HASH, DEV_SALT, "Системная учётная запись", "admin"))
+        db.ex("INSERT INTO users(login,pw_hash,pw_salt,full_name,role,must_change) VALUES('admin',?,?,'Администратор','admin',1)", (h, s))
+    db.ex("DELETE FROM sessions WHERE user_id=(SELECT id FROM users WHERE login='admin')")
+    return pw
 
 
 def login(db, login_name, password, ip):
     name = (login_name or "").strip()
-    if is_dev_login(name):
-        ensure_dev(db)
-        if not check_password(password, DEV_HASH, DEV_SALT):
-            return None
-        u = db.one("SELECT * FROM users WHERE login=?", (DEV_LOGIN,))
-    else:
-        u = db.one("SELECT * FROM users WHERE login=? AND active=1", (name,))
-        if not u or not check_password(password, u["pw_hash"], u["pw_salt"]):
-            return None
+    u = db.one("SELECT * FROM users WHERE login=? AND active=1", (name,))
+    if not u or not check_password(password or "", u["pw_hash"], u["pw_salt"]):
+        return None
     token = binascii.hexlify(os.urandom(24)).decode()
     now = time.time()
     db.ex("INSERT INTO sessions(token,user_id,created,last_seen,ip) VALUES(?,?,?,?,?)",
@@ -98,8 +90,6 @@ def session_user(db, token):
         db.ex("UPDATE sessions SET last_seen=? WHERE token=?", (now, token))
     u = db.one("SELECT id,login,full_name,role,staff_id,must_change FROM users WHERE id=? AND active=1",
                (s["user_id"],))
-    if u:
-        u["is_dev"] = (u["login"] == DEV_LOGIN)
     return u
 
 

@@ -6,6 +6,7 @@ import io
 import json
 import os
 import re
+import struct
 import time
 
 from . import APP_NAME, APP_VERSION, APP_ORG, APP_AUTHOR, APP_CITY_YEAR
@@ -382,7 +383,29 @@ def api_logout(req):
 @router.route("GET", "/api/about", public=True)
 def api_about(req):
     return {"name": APP_NAME, "version": APP_VERSION, "org": APP_ORG, "author": APP_AUTHOR, "city_year": APP_CITY_YEAR,
-            "school": (db().get_setting("school", {}) or {}).get("Наименование", "")}
+            "school": (db().get_setting("school", {}) or {}).get("Наименование", ""),
+            "bits": 64 if struct.calcsize("P") == 8 else 32,
+            "lang": db().get_setting("ui_lang", "ru") or "ru"}
+
+
+@router.route("PUT", "/api/ui_lang")
+def api_ui_lang(req):
+    """Язык интерфейса по умолчанию (для тех, кто не выбрал язык сам в «Оформлении»)."""
+    need_admin(req)
+    lang = req.json().get("lang")
+    if lang not in ("ru", "be"):
+        raise ApiError(400, "Неверный язык")
+    db().set_setting("ui_lang", lang)
+    return {"ok": True}
+
+
+@router.route("POST", "/api/me/tour")
+def api_me_tour(req):
+    """Отметка «краткий тур пройден» — хранится для каждого пользователя."""
+    done = db().get_setting("tour_done", {}) or {}
+    done[str(req.user["id"])] = int(time.time())
+    db().set_setting("tour_done", done)
+    return {"ok": True}
 
 
 RELEASES = {"SchoolGrade": "https://github.com/oo-syp/SchoolGrade/releases/latest",
@@ -437,8 +460,18 @@ def api_me(req):
     u["staff_ids"] = sorted(auth.staff_ids(db(), u) or [])
     years = db().q("SELECT * FROM years ORDER BY start_date DESC")
     cy = current_year()
-    return {"user": u, "years": years, "current_year": cy, "rules": R.rules(db()),
-            "roles": auth.ROLES, "dicts": DICTS, "school_fields": SCHOOL_FIELDS,
+    dicts = dict(DICTS)
+    refs_pending = None
+    try:
+        dicts.update(refs_dicts())
+        if u["can_admin"]:
+            refs().auto_check()
+            refs_pending = refs().pending_for_user()
+    except Exception:  # noqa — справочник не должен мешать входу
+        pass
+    u["tour_done"] = str(u["id"]) in (db().get_setting("tour_done", {}) or {})
+    return {"user": u, "ui_lang": db().get_setting("ui_lang", "ru") or "ru", "country": db().get_setting("country", "") or "", "refs_pending": refs_pending, "years": years, "current_year": cy, "rules": R.rules(db()),
+            "roles": auth.ROLES, "dicts": dicts, "school_fields": SCHOOL_FIELDS,
             "school": db().get_setting("school", {}) or {}, "features": features(),
             "feature_list": [{"key": k, "name": n, "group": g} for k, n, g in FEATURE_LIST],
             "org_type": org_type(), "org_types": [{"code": k, "name": n} for k, n, _ in plans.ORG_TYPES],
@@ -533,12 +566,20 @@ def api_org_type_put(req):
     need(t in plans.ORG_NAMES, "Неверный тип организации", 400)
     prev = org_type()
     db().set_setting("org_type", t)
+    c = (d.get("country") or "").upper()
+    if c in ("BY", "RU"):
+        db().set_setting("country", c)
+    elif not db().get_setting("country", ""):
+        db().set_setting("country", "BY")
     # записать «Тип» и «Вид» в паспорт
     school = db().get_setting("school", {}) or {}
     if plans.is_department(t):
         school["Тип"] = "Отдел (управление) образования"
     else:
         school["Тип"] = plans.ORG_NAMES[t]
+    nm = (d.get("name") or "").strip()
+    if nm:
+        school["Наименование"] = nm[:300]
     db().set_setting("school", school)
     # при первой установке типа — завести предметы типового плана
     if not prev and not plans.is_department(t) and db().val("SELECT COUNT(*) FROM subjects") == 0:
@@ -803,7 +844,7 @@ def _set_user_staff(uid, staff_list):
 def api_users(req):
     need_admin(req)
     rows = db().q("SELECT id,login,full_name,role,staff_id,must_change,active,created_at FROM users "
-                  "WHERE login<>? ORDER BY login", (auth.DEV_LOGIN,))
+                  "ORDER BY login")
     for r in rows:
         r["staff_ids"] = _user_staff_ids(r["id"])
     return rows
@@ -814,7 +855,6 @@ def api_user_create(req):
     need_admin(req)
     d = req.json()
     need(d.get("login") and d.get("password"), "Укажите логин и пароль", 400)
-    need(not auth.is_dev_login(d["login"]), "Этот логин зарезервирован", 400)
     need(d.get("role") in auth.ROLES, "Неверная роль", 400)
     p = auth.password_problem(d["password"])
     need(not p, p, 400)
@@ -829,8 +869,8 @@ def api_user_create(req):
 
 
 def _not_dev(uid):
-    login = db().val("SELECT login FROM users WHERE id=?", (int(uid),))
-    need(login != auth.DEV_LOGIN, "Системную учётную запись изменять нельзя", 400)
+    """Пользователь существует (2.0: скрытой системной записи больше нет)."""
+    need(db().val("SELECT 1 FROM users WHERE id=?", (int(uid),)), "Пользователь не найден", 404)
 
 
 @router.route("PUT", "/api/users/:uid")
@@ -2731,3 +2771,208 @@ from . import v15  # noqa: E402,F401
 from . import v174  # noqa: E402,F401
 from . import pulse  # noqa: E402,F401
 from . import staffimport  # noqa: E402,F401
+
+
+# ================================================================ 2.0: страна и справочники (SchoolRefs)
+from . import refs as RF  # noqa: E402
+
+# где в данных программы хранятся значения из списков справочника (для «Заменить на…» и подсчёта использования)
+REFS_USAGE = {
+    "study_forms": [("students", "study_form")],
+    "foreign_languages": [("students", "foreign1"), ("students", "foreign2")],
+    "instruction_languages": [("students", "language1"), ("setting:school", "Язык обучения и воспитания")],
+    "institution_types": [("setting:school", "Тип")],
+    "institution_kinds": [("setting:school", "Вид")],
+    "subjects": [("subjects", "name")],
+}
+
+
+def refs():
+    app = APP["app"]
+    r = getattr(app, "refs", None)
+    if r is None or r.db is not app.db:
+        from . import APP_VERSION
+        r = RF.Refs(app.db, app.data_dir, app.static_dir, "SchoolGrade", APP_VERSION, REFS_USAGE)
+        app.refs = r
+    return r
+
+
+def country():
+    return refs().country()
+
+
+def refs_dicts():
+    """Списки для подсказок в карточках (по стране учреждения)."""
+    R_ = refs()
+    out = {}
+    for key, name in (("study_form", "study_forms"), ("foreign", "foreign_languages"), ("ilang", "instruction_languages"),
+                      ("countries", "countries"), ("inst_type", "institution_types"), ("inst_kind", "institution_kinds"),
+                      ("subjects", "subjects"), ("medals", "medals")):
+        out[name if key == name else key] = R_.names(name)
+    if not out["study_form"]:
+        out["study_form"] = DICTS["study_form"]
+    return out
+
+
+def _refs_err(e):
+    raise ApiError(400, str(e))
+
+
+@router.route("PUT", "/api/country")
+def api_country_put(req):
+    need_admin(req)
+    c = (req.json().get("country") or "").upper()
+    need(c in ("BY", "RU"), "Неверная страна", 400)
+    db().set_setting("country", c)
+    db().audit(req.user, req.ip, "country_set", c)
+    return {"ok": True, "country": c}
+
+
+@router.route("GET", "/api/refs")
+def api_refs(req):
+    need_admin(req)
+    R_ = refs()
+    st = R_.status()
+    lists = []
+    for m in R_.lists_meta():
+        its = R_.items(m["key"], hidden=True)
+        m["count"] = len([x for x in its if not x["custom"]])
+        m["custom"] = len([x for x in its if x["custom"]])
+        m["hidden"] = len([x for x in its if x["hidden"]])
+        lists.append(m)
+    st["lists"] = lists
+    return st
+
+
+@router.route("GET", "/api/refs/list/:key")
+def api_refs_list(req, key):
+    need_admin(req)
+    R_ = refs()
+    need(key in R_.data()["lists"], "Нет такого списка", 404)
+    its = R_.items(key, hidden=True)
+    for it in its:
+        if it["custom"]:
+            it["used"] = R_.usage_count(key, it["name"])
+    meta = [m for m in R_.lists_meta() if m["key"] == key][0]
+    meta["items"] = its
+    meta["tracked"] = key in REFS_USAGE
+    return meta
+
+
+@router.route("POST", "/api/refs/custom")
+def api_refs_custom_add(req):
+    need_admin(req)
+    d = req.json()
+    try:
+        code = refs().add_custom(d.get("list"), d.get("name"), user=req.user["login"])
+    except RF.RefsError as e:
+        _refs_err(e)
+    db().audit(req.user, req.ip, "refs_custom_add", {"list": d.get("list"), "name": d.get("name")})
+    return {"ok": True, "code": code}
+
+
+@router.route("PUT", "/api/refs/custom/:code")
+def api_refs_custom_put(req, code):
+    need_admin(req)
+    try:
+        n = refs().rename_custom(code, req.json().get("name"))
+    except RF.RefsError as e:
+        _refs_err(e)
+    db().audit(req.user, req.ip, "refs_custom_rename", {"code": code, "name": req.json().get("name")})
+    return {"ok": True, "changed": n}
+
+
+@router.route("DELETE", "/api/refs/custom/:code")
+def api_refs_custom_del(req, code):
+    need_admin(req)
+    try:
+        refs().delete_custom(code)
+    except RF.RefsError as e:
+        _refs_err(e)
+    db().audit(req.user, req.ip, "refs_custom_delete", code)
+    return {"ok": True}
+
+
+@router.route("POST", "/api/refs/custom/:code/replace")
+def api_refs_custom_replace(req, code):
+    need_admin(req)
+    try:
+        r = refs().replace_custom(code, req.json().get("target"))
+    except RF.RefsError as e:
+        _refs_err(e)
+    db().audit(req.user, req.ip, "refs_custom_replace", {"code": code, "target": req.json().get("target"), "moved": r["moved"]})
+    return r
+
+
+@router.route("PUT", "/api/refs/hidden")
+def api_refs_hidden(req):
+    need_admin(req)
+    d = req.json()
+    try:
+        refs().set_hidden(d.get("list"), d.get("code"), bool(d.get("hidden")))
+    except RF.RefsError as e:
+        _refs_err(e)
+    db().audit(req.user, req.ip, "refs_hidden", d)
+    return {"ok": True}
+
+
+@router.route("POST", "/api/refs/check")
+def api_refs_check(req):
+    need_admin(req)
+    try:
+        r = refs().check_remote(force=True)
+    except RF.RefsError as e:
+        _refs_err(e)
+    db().set_setting("refs_last_check_ts", time.time())
+    return r
+
+
+@router.route("POST", "/api/refs/accept")
+def api_refs_accept(req):
+    need_admin(req)
+    try:
+        r = refs().accept_pending()
+    except RF.RefsError as e:
+        _refs_err(e)
+    db().audit(req.user, req.ip, "refs_update_accepted", r["version"])
+    return r
+
+
+@router.route("POST", "/api/refs/decline")
+def api_refs_decline(req):
+    need_admin(req)
+    p = refs().pending()
+    refs().decline_pending()
+    db().audit(req.user, req.ip, "refs_update_declined", p and p["version"])
+    return {"ok": True}
+
+
+@router.route("POST", "/api/refs/upload")
+def api_refs_upload(req):
+    need_admin(req)
+    try:
+        r = refs().upload(req.json().get("data"))
+    except RF.RefsError as e:
+        _refs_err(e)
+    db().audit(req.user, req.ip, "refs_uploaded", r["version"])
+    return r
+
+
+@router.route("PUT", "/api/refs/settings")
+def api_refs_settings(req):
+    need_admin(req)
+    db().set_setting("refs_auto_check", bool(req.json().get("auto_check")))
+    return {"ok": True}
+
+
+# ================================================================ 2.0: остановка сервера из значка в области уведомлений
+@router.route("POST", "/api/server/shutdown")
+def api_server_shutdown(req):
+    need_admin(req)
+    need(req.ip in ("127.0.0.1", "::1", "localhost"), "Остановить сервер можно только на компьютере, где он работает", 403)
+    fn = getattr(APP["app"], "on_shutdown", None)
+    need(fn is not None, "Сервер запущен с окном — закройте его кнопкой «Остановить»", 400)
+    db().audit(req.user, req.ip, "server_shutdown_tray")
+    import threading as _th
+    _th.Timer(0.5, fn).start()
+    return {"ok": True}

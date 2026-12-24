@@ -155,6 +155,13 @@
     };
     return f;
   }
+  // 2.0: карточка настроек из строк «подпись — элемент» (ширина элемента фиксирована, ничего не скачет)
+  function setRow(title, hint, control) {
+    return h("div", { class: "set-row" }, h("div", { class: "st" }, h("div", { class: "t1" }, title), hint ? h("div", { class: "t2" }, hint) : null), h("div", { class: "sc" }, control));
+  }
+  function setCard(icon, title, rows) {
+    return h("div", { class: "set-card" }, h("h3", null, SG.ico(icon), title), rows);
+  }
   // универсальная таблица отчёта
   function reportTable(rep) {
     var vf = rep.vertical_from, vt = rep.vertical_to;
@@ -187,37 +194,93 @@
   async function boot() {
     try {
       S.me = await GET("/api/me");
+      if (window.I18N) I18N.setDefault(S.me.ui_lang);
       S.year = S.me.current_year;
       if (S.me.user.must_change) return renderChangePassword(true);
       if (!S.me.org_type && S.me.user.can_manage) return renderOrgChooser();
       renderShell();
       route();
+      if (!S.me.user.tour_done) setTimeout(function () { startTour(false); }, 600);
     } catch (e) {
       if (!S.me) renderLogin();
     }
   }
 
+  // ===================================================================== краткий тур при первом входе (2.0)
+  function tourSteps() {
+    var u = S.me.user, teach = !u.can_manage, st = [];
+    st.push({ title: "Добро пожаловать в SchoolGrade 2.0", text: "Короткое знакомство с программой — пять шагов. Его можно пропустить и открыть снова в «Оформлении»." });
+    st.push({ sel: ".side .nav", title: "Меню", text: teach ? "Здесь ваши разделы: журналы, отметки за четверть, тематическое планирование и расписание. Полное меню включается внизу списка." : "Разделы собраны в группы: «Уроки», «Мой класс», «Расписание», «Анализ», «Учреждение», «Управление». Группу можно свернуть щелчком по её названию." });
+    st.push({ sel: ".tabbar", title: "Меню на телефоне", text: "Главные разделы внизу экрана, остальные — в пункте «Ещё».", optional: true });
+    st.push({ sel: ".spot-btn", title: "Быстрый поиск", text: "Ctrl+K открывает поиск по разделам, классам и учащимся. Там же избранные и недавние разделы." });
+    if (u.can_admin) st.push({ sel: ".nav a[href='#/admin']", title: "Администрирование", text: "Пользователи, функции программы, справочники, резервные копии, сертификат и обновления — на вкладках одного раздела." });
+    st.push({ sel: ".who a[href='#/help']", title: "Справка и техподдержка", text: "«Как пользоваться» — руководство с поиском. «Техподдержка» открывает форму обращения в СЮП; без интернета её можно открыть на телефоне по QR-коду." });
+    st.push({ sel: ".who a[href='#/appearance']", title: "Оформление", text: "Язык (русский или белорусский), тема, размер шрифта и плотность — для этого компьютера." });
+    return st;
+  }
+  function startTour(again) {
+    if (!window.TOUR || document.querySelector(".tour-bg")) return;
+    TOUR.run(tourSteps(), { onDone: function () {
+      if (!again) { S.me.user.tour_done = true; POST("/api/me/tour", {}).catch(function () { }); }
+    } });
+  }
+
+  // мастер первого запуска (2.0): страна → тип учреждения → название
   function renderOrgChooser() {
-    var sel2 = h("select", { style: { width: "100%", padding: "8px", marginTop: "12px" } },
-      S.me.org_types.map(function (o) { return h("option", { value: o.code }, o.name); }));
-    var go = safe(async function (e) {
+    var st = { country: S.me.country || "BY", org: (S.me.org_types[2] || S.me.org_types[0]).code, name: (S.me.school || {})["Наименование"] || "" };
+    var step = 0, box = h("form", { class: "box wiz", style: { width: "480px" } });
+    function dots() { return h("div", { class: "wiz-dots" }, [0, 1, 2].map(function (i) { return h("i", { class: i === step ? "on" : (i < step ? "done" : "") }); })); }
+    function draw() {
+      clear(box);
+      box.appendChild(dots());
+      var body, next = "Далее";
+      if (step === 0) {
+        box.appendChild(h("h1", null, "Страна"));
+        box.appendChild(h("div", { class: "muted" }, "От страны зависят справочники, термины и формы отчётов. Изменить можно позже в «Администрировании»."));
+        body = h("div", { class: "wiz-choice" }, [["BY", "Беларусь", "Кодекс об образовании, 10-балльная шкала"], ["RU", "Россия", "Закон № 273-ФЗ, 5-балльная шкала"]].map(function (c) {
+          return h("button", { type: "button", class: "wiz-opt" + (st.country === c[0] ? " on" : ""), onclick: function () { st.country = c[0]; draw(); } },
+            h("b", null, c[1]), h("span", null, c[2]));
+        }));
+      } else if (step === 1) {
+        box.appendChild(h("h1", null, "Тип учреждения"));
+        box.appendChild(h("div", { class: "muted" }, "От типа зависит набор предметов типового учебного плана. Тип можно изменить позже."));
+        var s2 = sel(S.me.org_types.map(function (o) { return [o.code, o.name]; }), st.org, { style: { width: "100%", marginTop: "12px" } });
+        s2.onchange = function () { st.org = s2.value; };
+        body = h("div", null, s2, h("div", { class: "hint", style: { marginTop: "8px" } }, "Для района или города выберите «Отдел (управление) образования»: в этом режиме программа только собирает своды по школам."));
+      } else {
+        box.appendChild(h("h1", null, "Название"));
+        box.appendChild(h("div", { class: "muted" }, "Как учреждение называется в документах. Остальные сведения заполняются в паспорте учреждения."));
+        var nm = h("input", { value: st.name, placeholder: "ГУО «Средняя школа № 1 г. …»", style: { width: "100%", marginTop: "12px" } });
+        nm.oninput = function () { st.name = nm.value; };
+        body = h("div", null, nm);
+        next = "Готово";
+        setTimeout(function () { nm.focus(); }, 30);
+      }
+      box.appendChild(body);
+      box.appendChild(h("div", { class: "bar", style: { marginTop: "16px", justifyContent: "space-between" } },
+        step ? h("button", { type: "button", onclick: function () { step--; draw(); } }, SG.ico("arrow-left", "mr"), "Назад") : h("span"),
+        h("button", { class: "pri", type: "submit" }, next, step < 2 ? SG.ico("arrow-right", "ml") : SG.ico("check", "ml"))));
+    }
+    box.onsubmit = safe(async function (e) {
       e && e.preventDefault();
-      await PUT("/api/org_type", { org_type: sel2.value });
+      if (step < 2) { step++; draw(); return; }
+      await PUT("/api/org_type", { org_type: st.org, country: st.country, name: st.name });
       S.me = await GET("/api/me"); S.year = S.me.current_year;
       renderShell(); location.hash = "#/"; route();
     });
-    clear($app).appendChild(h("div", { class: "login" }, h("form", { class: "box", onsubmit: go, style: { width: "440px" } },
-      h("h1", null, "Тип учреждения"),
-      h("div", { class: "muted" }, "Выберите тип организации. От него зависит набор предметов типового учебного плана. Тип можно изменить позже в паспорте учреждения."),
-      sel2,
-      h("div", { class: "hint", style: { marginTop: "8px" } }, "Для района/города выберите «Отдел (управление) образования» — такой режим только собирает своды по школам."),
-      h("button", { class: "pri", type: "submit", style: { width: "100%", marginTop: "14px", padding: "9px" } }, "Продолжить"))));
+    draw();
+    clear($app).appendChild(h("div", { class: "login" }, box));
   }
   function deptMode() { return !!(S.me && S.me.department_mode); }
 
   async function renderLogin() {
     var about = {};
     try { about = await GET("/api/about"); } catch (e) { }
+    if (window.I18N) I18N.setDefault(about.lang);
+    var curLang = window.I18N ? I18N.lang() : "ru";
+    var langSw = h("div", { class: "lang-sw", "data-noi18n": "1" }, [["ru", "Русский"], ["be", "Беларуская"]].map(function (x) {
+      return h("a", { href: "javascript:void 0", class: curLang === x[0] ? "on" : "", onclick: function () { if (curLang !== x[0]) I18N.set(x[0]); } }, x[1]);
+    }));
     var l = h("input", { autofocus: true, autocomplete: "username" }), p = h("input", { type: "password", autocomplete: "current-password" });
     var err = h("div", { class: "bad", style: { minHeight: "20px", marginTop: "8px" } });
     var go = async function (e) {
@@ -231,6 +294,7 @@
         h("div", { class: "muted" }, about.school || "Учёт результатов учебной деятельности"),
         field("Имя пользователя", l), field("Пароль", p), err,
         h("button", { class: "pri", type: "submit", style: { width: "100%", marginTop: "8px", padding: "9px" } }, "Войти"),
+        window.I18N ? langSw : null,
         h("div", { class: "foot" }, (about.org || "") , h("br"), "Разработчик: " + (about.author || ""), h("br"), (about.city_year || "") + " · версия " + (about.version || "")))));
   }
 
@@ -319,6 +383,21 @@
     var l = document.getElementById("ios-css"); if (l) l.disabled = d === "classic";
     document.documentElement.setAttribute("data-design", d);
   }
+  function fsPref() { try { return localStorage.getItem("sg-fs") || "m"; } catch (e) { return "m"; } }
+  function applyFs(v) {
+    try { if (v === "m") localStorage.removeItem("sg-fs"); else localStorage.setItem("sg-fs", v); } catch (e) { }
+    if (v === "m") document.documentElement.removeAttribute("data-fs"); else document.documentElement.setAttribute("data-fs", v);
+  }
+  function densePref() { try { return localStorage.getItem("sg-dense") || "normal"; } catch (e) { return "normal"; } }
+  function applyDense(v) {
+    try { if (v === "normal") localStorage.removeItem("sg-dense"); else localStorage.setItem("sg-dense", v); } catch (e) { }
+    if (v === "normal") document.documentElement.removeAttribute("data-dense"); else document.documentElement.setAttribute("data-dense", v);
+  }
+  // упрощённое меню учителя (2.0): по умолчанию включено у учителей и классных руководителей
+  function isTeacherOnly() { var u = S.me && S.me.user; return !!u && !u.can_manage && (u.role === "teacher" || u.role === "classteacher"); }
+  function menuPref() { try { return localStorage.getItem("sg-menu") === "full" ? "full" : "simple"; } catch (e) { return "simple"; } }
+  function setMenuPref(v) { try { if (v === "full") localStorage.setItem("sg-menu", "full"); else localStorage.removeItem("sg-menu"); } catch (e) { } }
+  var SIMPLE_MENU = ["#/", "#/journal", "#/finals", "#/ktp", "#/pulse", "#/clubs", "#/classroom", "#/sheet", "#/behavior", "#/cards", "#/schedule", "#/help"];
   function pageAppearance() {
     window.scrollTo(0, 0); clear($main);
     var box = h("div", { class: "card", style: { maxWidth: "640px" } });
@@ -335,6 +414,24 @@
       [["modern", "Современное", "palette"], ["classic", "Классическое", "table-list"]], designPref, applyDesign));
     box.appendChild(seg("Тема", "Светлая, тёмная или как в системе. Тема работает в современном оформлении.",
       [["auto", "Авто", "circle-half-stroke"], ["light", "Светлая", "sun"], ["dark", "Тёмная", "moon"]], themePref, applyTheme));
+    if (window.I18N) {
+      var lw = seg("Язык интерфейса · Мова інтэрфейсу", "Меню, кнопки, подсказки, печатные формы и справка. Введённые данные (ФИО, темы уроков, названия) не переводятся.",
+        [["ru", "Русский", "language"], ["be", "Беларуская", "language"]], function () { return I18N.lang(); }, function (l) { if (l !== I18N.lang()) I18N.set(l); });
+      lw.querySelector(".apr-seg").setAttribute("data-noi18n", "1"); box.appendChild(lw);
+    }
+    box.appendChild(seg("Размер шрифта", "Крупнее — удобнее на проекторе и для тех, кому мелкий текст читать трудно.",
+      [["m", "Обычный", "font"], ["l", "Крупный", "font"], ["xl", "Очень крупный", "font"]], fsPref, applyFs));
+    box.appendChild(seg("Плотность", "Компактный вид помещает в таблицы и журнал больше строк.",
+      [["normal", "Обычная", "table-list"], ["compact", "Компактная", "table-cells"]], densePref, applyDense));
+    if (isTeacherOnly()) box.appendChild(seg("Меню", "Упрощённое меню показывает только разделы для работы учителя. Полное — все разделы с группами.",
+      [["simple", "Упрощённое", "list"], ["full", "Полное", "table-list"]], menuPref, function (v) { setMenuPref(v); renderShell(); route(); }));
+    if (S.me.user.can_admin && window.I18N) {
+      var dl = sel([["ru", "Русский"], ["be", "Беларуская"]], S.me.ui_lang || "ru");
+      dl.onchange = safe(async function () { await PUT("/api/ui_lang", { lang: dl.value }); S.me.ui_lang = dl.value; toast("Сохранено"); });
+      box.appendChild(h("div", { style: { marginBottom: "22px" } }, h("h3", { style: { marginTop: 0 } }, "Язык по умолчанию для всех"),
+        h("p", { class: "muted" }, "Действует для тех, кто не выбрал язык сам — в том числе на странице входа. Задаёт администратор."), dl));
+    }
+    box.appendChild(h("div", null, h("button", { type: "button", onclick: function () { startTour(true); } }, SG.ico("circle-play", "mr"), "Пройти краткий тур")));
     head("Оформление", "Внешний вид программы на этом устройстве");
     $main.appendChild(box);
   }
@@ -353,18 +450,20 @@
   // ===================================================================== оболочка
   // [адрес, название, доступ, функция (отключаемая администратором)]
   var NAV_SCHOOL = [
-    ["Работа", [["#/", "Главная"], ["#/sheet", "Ведомость класса", null, "sheet"], ["#/journal", "Электронный журнал", "journal", "journal"],
-      ["#/pulse", "Активность", "pulse", "pulse"],
-      ["#/clubs", "Журнал ФЗ и ОпИ", "journal", "clubs"], ["#/finals", "Отметки по предмету", null, "finals"],
-      ["#/behavior", "Поведение и итоги года", null, "behavior"], ["#/cards", "Табели для родителей", null, "cards"],
-      ["#/ktp", "Тематическое планирование", null, "ktp"], ["#/schedule", "Расписание", null, "schedule"], ["#/subs", "Замены", null, "subs"],
-      ["#/classroom", "Мой класс", "classroom", "classroom"]]],
+    ["", [["#/", "Главная"]]],
+    ["Уроки", [["#/journal", "Электронный журнал", "journal", "journal"], ["#/clubs", "Журнал ФЗ и ОпИ", "journal", "clubs"],
+      ["#/pulse", "Активность", "pulse", "pulse"], ["#/finals", "Отметки по предмету", null, "finals"],
+      ["#/ktp", "Тематическое планирование", null, "ktp"]]],
+    ["Мой класс", [["#/classroom", "Мой класс", "classroom", "classroom"], ["#/sheet", "Ведомость класса", null, "sheet"],
+      ["#/behavior", "Поведение и итоги года", null, "behavior"], ["#/cards", "Табели для родителей", null, "cards"]]],
+    ["Расписание", [["#/schedule", "Расписание", null, "schedule"], ["#/subs", "Замены", null, "subs"]]],
     ["Анализ", [["#/control", "Контроль накопляемости", null, "control"], ["#/risk", "Прогноз и группа риска", null, "risk"],
       ["#/monitor", "Мониторинг журнала", "manage", "monitor"], ["#/analysis", "Сравнительный анализ", null, "analysis"],
       ["#/reports", "Отчёты и аналитика", null, "reports"], ["#/department", "Передать в отдел образования", "all", "department"]]],
-    ["Данные", [["#/classes", "Классы и нагрузка"], ["#/students", "Учащиеся"], ["#/staff", "Сотрудники", "manage"], ["#/subjects", "Предметы", "manage"]]],
-    ["Учреждение", [["#/school", "Паспорт учреждения"], ["#/years", "Учебный год", "manage"], ["#/admin", "Администрирование", "admin"], ["#/about", "О программе"]]],
-    ["Справка", [["#/help", "Как пользоваться"]]],
+    ["Учреждение", [["#/classes", "Классы и нагрузка"], ["#/students", "Учащиеся"], ["#/staff", "Сотрудники", "manage"], ["#/subjects", "Предметы", "manage"],
+      ["#/school", "Паспорт учреждения"], ["#/years", "Учебный год", "manage"]]],
+    ["Управление", [["#/admin", "Администрирование", "admin"]]],
+    ["Справка", [["#/help", "Как пользоваться"], ["#/about", "О программе"]]],
   ];
   var NAV_DEPT = [
     ["Отдел образования", [["#/", "Главная"], ["#/department", "Свод по учреждениям"]]],
@@ -372,26 +471,54 @@
     ["Справка", [["#/help", "Как пользоваться"]]],
   ];
   var $main;
+  // свёрнутые группы меню запоминаются в браузере; по умолчанию свёрнута «Справка»
+  function navClosed() {
+    try { var v = JSON.parse(localStorage.getItem("sg_nav_closed") || "null"); if (Array.isArray(v)) return v; } catch (e) { /* нет */ }
+    return ["Справка"];
+  }
   function renderShell() {
     var u = S.me.user;
     var nav = h("nav", { class: "nav" });
     var flat = [], groups = [];
-    (deptMode() ? NAV_DEPT : NAV_SCHOOL).forEach(function (g) {
+    var simple = !deptMode() && isTeacherOnly() && menuPref() === "simple";
+    var navSrc = deptMode() ? NAV_DEPT : NAV_SCHOOL;
+    if (simple) navSrc = [["", [].concat.apply([], navSrc.map(function (g) { return g[1]; }))]];
+    navSrc.forEach(function (g) {
       var items = g[1].filter(function (it) {
+        if (simple && SIMPLE_MENU.indexOf(it[0]) < 0) return false;
+        // отключённая администратором функция скрыта у всех, включая администратора
+        if (it[3] && !featOn(it[3])) return false;
         if (it[2] === "admin") return u.can_admin;
         if (it[2] === "manage") return u.can_manage;
         if (it[2] === "all") return u.can_manage || u.role === "viewer";
-        if (it[3] && !featOn(it[3])) return false;
         if (it[2] === "journal") return journalOn();
         if (it[2] === "pulse") return true;
         if (it[2] === "classroom") return u.can_manage || (u.own_classes || []).length > 0;
         return true;
       });
       if (!items.length) return;
-      nav.appendChild(h("div", { class: "grp" }, g[0]));
-      groups.push([g[0], items]);
-      items.forEach(function (it) { flat.push(it); nav.appendChild(h("a", { href: it[0], "data-r": it[0] }, SG.ico(SG.pageIcon(it[1]) || "circle-info", "nv"), it[1])); });
+      groups.push([g[0] || "Главная", items]);
+      var box = h("div", { class: "nav-items" });
+      items.forEach(function (it) { flat.push(it); box.appendChild(h("a", { href: it[0], "data-r": it[0] }, SG.ico(SG.pageIcon(it[1]) || "circle-info", "nv"), it[1])); });
+      if (g[0]) {
+        var closed = navClosed().indexOf(g[0]) >= 0;
+        var gh = h("button", { type: "button", class: "grp gx" + (closed ? " closed" : ""), "aria-expanded": closed ? "false" : "true" },
+          h("span", { class: "gt" }, g[0]), h("span", { class: "cnt" }, String(items.length)), SG.ico("angle-down", "chev"));
+        gh.onclick = function () {
+          var c = !gh.classList.contains("closed");
+          gh.classList.toggle("closed", c); gh.setAttribute("aria-expanded", c ? "false" : "true"); box.hidden = c;
+          var list = navClosed().filter(function (x) { return x !== g[0]; }); if (c) list.push(g[0]);
+          try { localStorage.setItem("sg_nav_closed", JSON.stringify(list)); } catch (e) { /* приватный режим */ }
+        };
+        box.hidden = closed;
+        nav.appendChild(gh);
+      }
+      nav.appendChild(box);
     });
+    if (isTeacherOnly() && !deptMode())
+      nav.appendChild(h("a", { class: "nav-full", href: "javascript:void 0", onclick: function () { setMenuPref(simple ? "full" : "simple"); renderShell(); route(); } },
+        SG.ico(simple ? "angles-down" : "angles-up", "nv"), simple ? "Полное меню" : "Упрощённое меню"));
+    S.navFlat = flat;
     // нижняя панель вкладок для телефона: до четырёх главных разделов + «Ещё»
     var tabbar = h("nav", { class: "tabbar", "aria-label": "Основные разделы" });
     var want = deptMode() ? ["#/", "#/department"] : ["#/", "#/journal", "#/pulse", "#/sheet", "#/reports"];
@@ -409,15 +536,128 @@
     clear($app).appendChild(h("div", { class: "shell" }, tabbar,
       h("aside", { class: "side" },
         h("div", { class: "brand" }, h("img", { src: "icon.svg", alt: "" }), h("div", null, h("b", null, "SchoolGrade"), h("small", null, S.me.school["Наименование"] || "учёт успеваемости"))),
+        h("button", { type: "button", class: "spot-btn", onclick: function () { spotlight(); } }, SG.ico("magnifying-glass", "mr"), h("span", null, "Поиск"), h("kbd", null, "Ctrl K")),
         nav,
-        u.can_manage && !deptMode() ? h("div", { style: { padding: "8px 12px" } }, h("button", { class: "danger", style: { width: "100%" }, onclick: emergencyDialog }, SG.ico("bullhorn"), "Экстренное оповещение")) : null,
+        u.can_manage && !deptMode() ? h("div", { style: { padding: "8px 12px" } }, h("button", { class: "danger", style: { width: "100%" }, onclick: emergencyDialog }, SG.ico("bullhorn", "mr"), "Экстренное оповещение")) : null,
         h("div", { class: "who" }, h("div", null, u.full_name || u.login), h("div", null, u.role_name),
           S.me.years.length ? ysel : null, themeSwitch(),
-          h("div", { style: { marginTop: "8px" } }, h("a", { href: "#/help", style: { fontWeight: "600" } }, SG.ico("circle-question", "nv"), "Как пользоваться"), h("br"), h("a", { href: "#/appearance" }, "Оформление"), " · ", h("a", { href: "#/password" }, "Сменить пароль"), " · ",
+          h("div", { style: { marginTop: "8px" } }, h("a", { href: "#/help", style: { fontWeight: "600" } }, SG.ico("circle-question", "nv"), "Как пользоваться"), h("br"),
+            h("a", { href: "javascript:void 0", style: { fontWeight: "600" }, onclick: supportDialog }, SG.ico("headset", "nv"), "Техподдержка"), h("br"), h("a", { href: "#/appearance" }, "Оформление"), " · ", h("a", { href: "#/password" }, "Сменить пароль"), " · ",
             h("a", { href: "javascript:void 0", onclick: safe(async function () { await POST("/api/logout"); S.me = null; renderLogin(); }) }, "Выход")))),
       $main));
   }
   window.addEventListener("hashchange", function () { if (S.me) route(); });
+
+  // ===================================================================== техподдержка СЮП (2.0)
+  function supportUrl() {
+    var ab = S.me.about || {};
+    return "https://id.oo-syp.ru/support.php?from=schoolgrade&ver=" + encodeURIComponent(ab.version || "") + "&bits=" + (ab.bits || 32) +
+      "&school=" + encodeURIComponent((S.me.school || {})["Наименование"] || "");
+  }
+  function supportDialog() {
+    var url = supportUrl(), qr = h("div", { class: "sup-qr" });
+    try { qr.innerHTML = QR.svg(url, { size: 200, margin: 2 }); } catch (e) { qr.textContent = ""; }
+    modal("Техподдержка СЮП", h("div", { class: "sup" },
+      h("div", null,
+        h("p", { style: { marginTop: 0 } }, "Опишите вопрос или ошибку в форме техподдержки. Версия программы, разрядность и учреждение уже подставлены."),
+        h("p", null, h("a", { class: "btn pri", href: url, target: "_blank", rel: "noopener" }, SG.ico("headset", "mr"), "Открыть форму")),
+        h("p", { class: "hint" }, "На этом компьютере нет интернета? Отсканируйте код камерой телефона — форма откроется на телефоне."),
+        h("p", { class: "hint" }, "SchoolGrade " + ((S.me.about || {}).version || "") + " · " + ((S.me.about || {}).bits || 32) + " бит")),
+      qr));
+  }
+
+  // ===================================================================== быстрый поиск Ctrl+K (2.0)
+  function lsArr(k) { try { var v = JSON.parse(localStorage.getItem(k) || "[]"); return Array.isArray(v) ? v : []; } catch (e) { return []; } }
+  function lsArrSet(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* приватный режим */ } }
+  function navItemOf(hash) {
+    var base = hash.split("?")[0];
+    return (S.navFlat || []).filter(function (it) { return it[0] === base; })[0];
+  }
+  function rememberRecent(hash) {
+    var it = navItemOf(hash);
+    if (!it || it[0] === "#/") return;
+    var r = lsArr("sg_recent").filter(function (x) { return x !== it[0]; });
+    r.unshift(it[0]); lsArrSet("sg_recent", r.slice(0, 6));
+  }
+  function spotlight() {
+    if (document.querySelector(".spot-bg")) return;
+    var bg = h("div", { class: "spot-bg" });
+    var inp = h("input", { type: "search", placeholder: "Раздел, учащийся или класс…", autocomplete: "off", "aria-label": "Быстрый поиск" });
+    var list = h("div", { class: "spot-list", role: "listbox" });
+    var items = [], cur = 0, seq = 0, classes = null;
+    function close() { bg.remove(); document.removeEventListener("keydown", onKey, true); }
+    function go(it) { close(); if (it.fn) it.fn(); else location.hash = it.href; }
+    function norm(x) { return String(x || "").toLowerCase().replace(/ё/g, "е"); }
+    function favs() { return lsArr("sg_fav"); }
+    function toggleFav(href, e) {
+      e.stopPropagation(); e.preventDefault();
+      var f = favs(), i = f.indexOf(href);
+      if (i >= 0) f.splice(i, 1); else f.unshift(href);
+      lsArrSet("sg_fav", f.slice(0, 12)); draw(inp.value);
+    }
+    function pageItem(it) { return { icon: SG.pageIcon(it[1]) || "circle-info", title: it[1], sub: "раздел", href: it[0], page: true }; }
+    function render(groups) {
+      clear(list); items = [];
+      groups.forEach(function (g) {
+        if (!g[1].length) return;
+        list.appendChild(h("div", { class: "spot-h" }, g[0]));
+        g[1].forEach(function (it) {
+          var idx = items.length; items.push(it);
+          var star = it.page ? h("a", { href: "javascript:void 0", class: "spot-star" + (favs().indexOf(it.href) >= 0 ? " on" : ""), title: "В избранное", onclick: function (e) { toggleFav(it.href, e); } }, SG.ico("star")) : null;
+          list.appendChild(h("div", { class: "spot-it" + (idx === cur ? " on" : ""), role: "option", onmousemove: function () { if (cur !== idx) { cur = idx; mark(); } }, onclick: function () { go(it); } },
+            SG.ico(it.icon, "spot-ic"), h("span", { class: "spot-t" }, it.title), it.sub ? h("span", { class: "spot-s" }, it.sub) : null, star));
+        });
+      });
+      if (!items.length) list.appendChild(h("div", { class: "spot-empty" }, "Ничего не найдено"));
+    }
+    function mark() { Array.prototype.forEach.call(list.querySelectorAll(".spot-it"), function (e, i) { e.classList.toggle("on", i === cur); if (i === cur) e.scrollIntoView({ block: "nearest" }); }); }
+    async function draw(q) {
+      var my = ++seq; cur = 0;
+      var f = norm(q.trim());
+      if (!f) {
+        var fv = favs().map(navItemOf).filter(Boolean).map(pageItem);
+        var rc = lsArr("sg_recent").filter(function (x) { return favs().indexOf(x) < 0; }).map(navItemOf).filter(Boolean).map(pageItem);
+        render([["Избранное", fv], ["Недавние", rc], ["Все разделы", fv.length || rc.length ? [] : (S.navFlat || []).slice(0, 8).map(pageItem)]]);
+        return;
+      }
+      var pages = (S.navFlat || []).filter(function (it) { return norm(it[1]).indexOf(f) >= 0; }).map(pageItem);
+      render([["Разделы", pages]]);
+      if (f.length < 2 || !S.year) return;
+      try {
+        if (!classes) classes = await GET("/api/classes", { year_id: yid() });
+        var cl = classes.filter(function (c) { return norm(c.name).replace(/[«»"\s]/g, "").indexOf(f.replace(/[«»"\s]/g, "")) === 0; }).slice(0, 5).map(function (c) {
+          return { icon: "users", title: c.name + " класс", sub: "журнал класса", href: "#/journal?cid=" + c.id };
+        });
+        var st = [];
+        if (S.me.user.can_manage || S.me.user.role === "viewer" || (S.me.user.own_classes || []).length) {
+          var rs = await GET("/api/students", { q: q.trim(), year_id: yid() });
+          st = rs.slice(0, 8).map(function (x) {
+            return { icon: "user", title: x.last_name + " " + x.first_name, sub: x.grade ? x.grade + " «" + x.letter + "»" : "без класса", fn: function () { studentDialog(x.id, x.class_id, function () { }); } };
+          });
+        }
+        if (my !== seq) return;
+        render([["Разделы", pages], ["Классы", cl], ["Учащиеся", st]]);
+      } catch (e) { /* нет прав или сети — остаются разделы */ }
+    }
+    function onKey(e) {
+      if (e.key === "Escape") { e.preventDefault(); close(); }
+      else if (e.key === "ArrowDown") { e.preventDefault(); if (items.length) { cur = (cur + 1) % items.length; mark(); } }
+      else if (e.key === "ArrowUp") { e.preventDefault(); if (items.length) { cur = (cur - 1 + items.length) % items.length; mark(); } }
+      else if (e.key === "Enter") { e.preventDefault(); if (items[cur]) go(items[cur]); }
+    }
+    var tmr = null;
+    inp.addEventListener("input", function () { clearTimeout(tmr); tmr = setTimeout(function () { draw(inp.value); }, 140); });
+    bg.addEventListener("mousedown", function (e) { if (e.target === bg) close(); });
+    document.addEventListener("keydown", onKey, true);
+    bg.appendChild(h("div", { class: "spot" }, h("div", { class: "spot-in" }, SG.ico("magnifying-glass", "spot-ic"), inp, h("kbd", null, "Esc")), list,
+      h("div", { class: "spot-foot" }, h("span", null, h("kbd", null, "↑"), h("kbd", null, "↓"), " выбор"), h("span", null, h("kbd", null, "Enter"), " открыть"), h("span", null, SG.ico("star"), " — в избранное"))));
+    document.body.appendChild(bg);
+    draw("");
+    setTimeout(function () { inp.focus(); }, 20);
+  }
+  document.addEventListener("keydown", function (e) {
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === "k" || e.key === "K" || e.key === "л" || e.key === "Л") && S.me && $main) { e.preventDefault(); spotlight(); }
+  });
   // лист «Ещё»: все разделы, учебный год, тема, выход
   function moreSheet(groups, tabHrefs) {
     var u = S.me.user, close;
@@ -466,13 +706,15 @@
     clear($main);
     S.rid++;
     var fn = ROUTES[name] || ROUTES[""];
+    rememberRecent(hash);
     if (name === "password") return pagePassword();
     if (name === "appearance") return pageAppearance();
     var navIt = null;
     (deptMode() ? NAV_DEPT : NAV_SCHOOL).forEach(function (g) { g[1].forEach(function (it) { if (it[0] === "#/" + name) navIt = it; }); });
     if (navIt && navIt[3] && !featOn(navIt[3])) {
-      head(navIt[1]);
-      $main.appendChild(h("div", { class: "card" }, "Эта функция отключена администратором учреждения. Включить её можно в разделе «Администрирование → Функции программы»."));
+      // прямая ссылка на отключённую функцию ведёт на главную
+      toast("Раздел «" + navIt[1] + "» отключён администратором");
+      location.replace("#/");
       return;
     }
     if (!deptMode() && !S.year && ["", "about", "help", "years", "school", "admin", "subjects", "staff"].indexOf(name) < 0) {
@@ -520,6 +762,9 @@
   ROUTES[""] = async function () {
     var u = S.me.user;
     head("Здравствуйте, " + (u.full_name || u.login), (S.me.school["Наименование"] || "") + (S.year ? " · " + S.year.name + " учебный год" : ""));
+    if (u.can_admin && S.me.refs_pending)
+      $main.appendChild(h("div", { class: "upd-banner" }, SG.ico("book-bookmark", "mr"), "Доступно обновление справочника СЮП: выпуск " + S.me.refs_pending.version + ". ",
+        h("a", { href: "#/admin?tab=refs" }, "Посмотреть и принять")));
     if (deptMode()) {
       var pk = await GET("/api/department/packages");
       $main.appendChild(h("div", { class: "card" }, h("h2", { style: { marginTop: 0 } }, "Режим «Отдел (управление) образования»"),
@@ -980,6 +1225,21 @@
   }
 
   // ===================================================================== журнал
+  // 2.0: журнал без внутренней прокрутки; «На весь экран» убирает меню и заголовки, шапка таблицы закреплена
+  function setFull(on) {
+    document.body.classList.toggle("jfull", !!on);
+    try { sessionStorage.setItem("sg_jfull", on ? "1" : ""); } catch (e) { }
+    Array.prototype.forEach.call(document.querySelectorAll(".jfull-btn"), function (b) { b.replaceWith(fullBtn()); });
+  }
+  function isFull() { return document.body.classList.contains("jfull"); }
+  function fullBtn() {
+    var on = isFull();
+    return h("button", { class: "jfull-btn", title: on ? "Выйти из полноэкранного режима (Esc)" : "Журнал на весь экран: меню и заголовки скрываются", onclick: function () { setFull(!isFull()); } },
+      SG.ico(on ? "compress" : "expand", "mr"), on ? "Обычный вид" : "На весь экран");
+  }
+  document.addEventListener("keydown", function (e) { if (e.key === "Escape" && isFull() && !document.querySelector(".modal-bg,.u-pop")) setFull(false); });
+  window.addEventListener("hashchange", function () { if (isFull() && !/^#\/(journal|clubs)/.test(location.hash)) setFull(false); });
+
   ROUTES.journal = async function (params) {
     if (!journalOn()) {
       head("Электронный журнал");
@@ -1052,6 +1312,7 @@
       a.eval_type === "points" && J.can_dual ? dualToggle(a, reload) : (a.dual ? h("span", { class: "pill", title: "По предмету можно ставить двойные отметки (9/8): в расчётах это две отметки" }, "двойные отметки 9/8") : null),
       J.pcs && PCS && !monthMode && (J.can_edit || subOnly) ? h("button", { title: "Рассадка учащихся по компьютерам: постоянная или на отдельный урок", onclick: function () { PCS.seatDialog(J, reload, null, canLesson); } }, SG.ico("display", "mr"), "Рассадка ПК") : null,
       h("button", { title: "Печать страниц журнала по форме", onclick: function () { printJournal(J); } }, "Печать"),
+      fullBtn(),
       edit && a.eval_type === "points" ? h("button", { title: "Записать отметки из файла программы SchoolTest", onclick: safe(function () { return schoolTestMarks(a, reload); }) }, "Отметки SchoolTest") : null,
       monthMode || !featOn("finals") ? null : h("button", { onclick: function () { location.hash = "#/finals?aid=" + a.id; } }, "Отметки за периоды"));
     area.appendChild(info);
@@ -1209,7 +1470,7 @@
       rows.push(h("tr", { class: s.left ? "left" : "" }, h("td", { class: "num" }, ri + 1), h("td", { class: "nm", title: s.name + (s.pe_group ? " · физкультура: " + s.pe_group : "") + (s.left ? " · выбыл" + (s.date_out ? " " + fmtShort(s.date_out) : "") : "") }, s.name, J.multi_class && s.class ? h("small", { class: "muted", style: { marginLeft: "6px" } }, s.class) : null, s.left ? h("small", { class: "muted", style: { marginLeft: "6px" } }, "(выбыл)") : null), pcCell, cells,
         monthMode ? null : sumCells.cnt, monthMode ? null : sumCells.avg, sumCells.abs, monthMode ? null : sumCells.sug, monthMode ? null : h("td", { class: "fin c" }, finInp)));
     });
-    area.appendChild(h("div", { class: "tw", style: { maxHeight: "70vh" } }, h("table", { class: "jr" }, h("thead", null, tr), h("tbody", null, rows))));
+    area.appendChild(h("div", { class: "tw jr-wrap" }, h("table", { class: "jr" }, h("thead", null, tr), h("tbody", null, rows))));
     area.appendChild(h("div", { class: "hint" }, "Ввод: 1–" + scaleMax() + (a.dual ? ", двойная отметка 9/8 (можно 9.8 или 9,8)" : "") + ", н (отсутствовал), зач, незач, осв. Причина пропуска: нб — по болезни, ну — по уважительной, нн — без уважительной (классный руководитель может указать причину за весь день). Перемещение — стрелки, Enter — вниз. Щелчок по дате — тема урока, д/з, вид работы. ",
       "«Расч.» — предварительная отметка за период (среднее арифметическое, математическое округление; минимум отметок — " + S.me.rules.min_marks_quarter + ", при 1 ч/нед — " + S.me.rules.min_marks_quarter_1h + ")."));
     if (!lessons.length) area.appendChild(h("div", { class: "card muted", style: { marginTop: "10px" } }, monthMode ? "В этом месяце ещё нет занятий. Нажмите «+ Урок»." : "В этом периоде ещё нет уроков. Нажмите «+ Урок»."));
@@ -1976,8 +2237,8 @@
       { k: "parents", label: "Законные представители (ФИО, место работы)", wide: true, type: "textarea" }, { k: "parents_phone", label: "Телефоны законных представителей" },
       { k: "family_type", label: "Семья", type: "list", options: d.family_type }, { k: "arrived_from", label: "Откуда прибыл", type: "list", options: d.arrived_from },
       { k: "study_form", label: "Форма получения образования", type: "list", options: d.study_form }, { k: "health_group", label: "Группа здоровья", type: "list", options: d.health_group },
-      { k: "pe_group", label: "Группа по физической культуре", type: "list", options: d.pe_group }, { k: "language1", label: "Язык обучения" },
-      { k: "foreign1", label: "Иностранный язык 1" }, { k: "foreign2", label: "Иностранный язык 2" }, { k: "social", label: "Социальный статус / льготы", wide: true },
+      { k: "pe_group", label: "Группа по физической культуре", type: "list", options: d.pe_group }, { k: "language1", label: "Язык обучения", type: "list", options: d.ilang || [] },
+      { k: "foreign1", label: "Иностранный язык 1", type: "list", options: d.foreign || [] }, { k: "foreign2", label: "Иностранный язык 2", type: "list", options: d.foreign || [] }, { k: "social", label: "Социальный статус / льготы", wide: true },
       { k: "hobbies", label: "Объединения по интересам, увлечения", wide: true }, { k: "note", label: "Примечание", type: "textarea", wide: true }];
   };
   var studentDialog = safe(async function (sid, cid, after) {
@@ -2148,7 +2409,11 @@
     }) }, "Сохранить") : null);
     r.fields.forEach(function (g) {
       $main.appendChild(h("div", { class: "card" }, h("h2", { style: { marginTop: 0 } }, g[0]), h("div", { class: "form" }, g[1].map(function (k) {
-        return field(k, h("input", { "data-k": k, value: r.school[k] || "", disabled: !can }));
+        var dl = { "Тип": "inst_type", "Вид": "inst_kind", "Язык обучения и воспитания": "ilang" }[k];
+        var inp = h("input", { "data-k": k, value: r.school[k] || "", disabled: !can });
+        if (!dl || !(S.me.dicts[dl] || []).length) return field(k, inp);
+        inp.setAttribute("list", "dl-school-" + dl);
+        return h("span", { style: { display: "contents" } }, field(k, inp), h("datalist", { id: "dl-school-" + dl }, S.me.dicts[dl].map(function (o) { return h("option", { value: o }); })));
       }))));
     });
   };
@@ -2335,13 +2600,137 @@
     render();
   }
 
+  // ===================================================================== справочники (2.0)
+  function refsMergeDialog(list, after) {
+    if (!list || !list.length) { if (after) after(); return; }
+    var checks = list.map(function (m) { return h("input", { type: "checkbox", checked: true, "data-native": "1" }); });
+    modal("Объединить совпадающие пункты", h("div", null,
+      h("p", { class: "hint", style: { marginTop: 0 } }, "В новом выпуске общего справочника появились пункты с теми же названиями, что и ваши свои. При объединении данные переходят на общий пункт, а свой удаляется."),
+      h("table", { class: "t" }, h("thead", null, h("tr", null, h("th"), h("th", null, "Список"), h("th", null, "Свой пункт"), h("th", null, "Общий пункт"), h("th", null, "Записей"))),
+        h("tbody", null, list.map(function (m, i) {
+          return h("tr", null, h("td", null, checks[i]), h("td", null, m.list_title), h("td", null, m.custom_name), h("td", null, m.common_name), h("td", { class: "n" }, String(m.used)));
+        })))),
+      [{ text: "Объединить отмеченные", cls: "pri", fn: async function () {
+        for (var i = 0; i < list.length; i++) if (checks[i].checked) await POST("/api/refs/custom/" + encodeURIComponent(list[i].custom_code) + "/replace", { target: list[i].common_code });
+        toast("Объединено"); if (after) after();
+      } }]);
+  }
+
+  async function adminRefs(params) {
+    var st = await GET("/api/refs");
+    var key = params.list || (st.lists[0] && st.lists[0].key);
+    var countryName = (st.countries || {})[st.country] || st.country;
+    // состояние справочника и обновления
+    var auto = h("input", { type: "checkbox", checked: st.auto_check });
+    auto.onchange = safe(async function () { await PUT("/api/refs/settings", { auto_check: auto.checked }); toast("Сохранено"); });
+    var file = h("input", { type: "file", accept: ".json,application/json", style: { display: "none" } });
+    file.onchange = safe(async function () {
+      if (!file.files[0]) return;
+      var data; try { data = JSON.parse(await file.files[0].text()); } catch (e) { throw new Error("Файл не читается как JSON"); }
+      var r = await POST("/api/refs/upload", { data: data });
+      toast("Справочник обновлён до выпуска " + r.version);
+      refsMergeDialog(r.merge, route); if (!r.merge.length) route();
+    });
+    var stat = h("div", { class: "set-card" }, h("h3", null, SG.ico("book-bookmark"), "Общий справочник СЮП"),
+      setRow("Действующий выпуск", (st.source === "update" ? "Обновлён администратором" : "Поставляется с программой") + (st.date ? " · от " + fmtDate(st.date) : ""), h("b", null, st.version)),
+      setRow("Страна учреждения", "Показываются пункты для этой страны. Изменить: вкладка «Тип и поля»", h("span", null, countryName)),
+      setRow("Проверять обновления раз в сутки", st.last_check ? "Последняя проверка: " + st.last_check + (st.last_error ? " — " + st.last_error : "") : "Нужен доступ в интернет к github.com", auto),
+      setRow("Обновить сейчас", "Или загрузите файл school_refs.json, скачанный вручную", h("span", { class: "bar", style: { margin: 0, flexWrap: "nowrap" } },
+        h("button", { onclick: safe(async function () {
+          var r = await POST("/api/refs/check");
+          toast(r.newer ? "Найден выпуск " + r.latest : "Новых выпусков нет"); route();
+        }) }, SG.ico("arrows-rotate", "mr"), "Проверить"),
+        h("button", { onclick: function () { file.click(); } }, SG.ico("upload", "mr"), "Файл"), file)));
+    $main.appendChild(h("div", { class: "set-grid" }, h("div", null, stat), h("div", null,
+      st.pending ? h("div", { class: "set-card upd" }, h("h3", null, SG.ico("circle-info"), "Доступно обновление справочника"),
+        h("div", { class: "set-row" }, h("div", { class: "st" }, h("div", { class: "t1" }, "Выпуск " + st.pending.version + (st.pending.date ? " от " + fmtDate(st.pending.date) : "")),
+          h("div", { class: "t2" }, st.pending.notes ? st.pending.notes.slice(0, 400) : "Свои пункты и скрытые пункты учреждения сохранятся."))),
+        h("div", { class: "bar", style: { padding: "0 16px 14px" } },
+          h("button", { class: "pri", onclick: safe(async function () {
+            var r = await POST("/api/refs/accept"); toast("Справочник обновлён до выпуска " + r.version);
+            S.me = await GET("/api/me");
+            if (r.merge.length) refsMergeDialog(r.merge, route); else route();
+          }) }, SG.ico("check", "mr"), "Принять"),
+          h("button", { onclick: safe(async function () { await POST("/api/refs/decline"); S.me = await GET("/api/me"); toast("Обновление отклонено"); route(); }) }, SG.ico("xmark", "mr"), "Отклонить")))
+      : h("div", { class: "set-card" }, h("h3", null, SG.ico("circle-check"), "Обновлений нет"),
+        h("div", { class: "set-row" }, h("div", { class: "st" }, h("div", { class: "t2" },
+          "Свои пункты учреждения: " + st.custom_count + ", скрытых общих: " + st.hidden_count + ". Обновление общего справочника их не меняет.")))))));
+    // списки
+    if (!key) return;
+    var ls = sel(st.lists.map(function (l) { return [l.key, l.title + " (" + (l.count - l.hidden + l.custom) + ")"]; }), key);
+    ls.onchange = function () { params.list = ls.value; setParams(params); route(); };
+    var L = await GET("/api/refs/list/" + key);
+    var q = h("input", { type: "search", placeholder: "Поиск в списке", style: { width: "220px" } });
+    var showHidden = h("input", { type: "checkbox" });
+    var nm = h("input", { placeholder: "Название своего пункта", style: { width: "280px" } });
+    var add = h("button", { class: "pri", onclick: safe(async function () {
+      await POST("/api/refs/custom", { list: key, name: nm.value }); toast("Пункт добавлен"); route();
+    }) }, SG.ico("plus", "mr"), "Добавить свой пункт");
+    var tb = h("tbody");
+    function replaceDlg(it) {
+      var opts = L.items.filter(function (x) { return x.code !== it.code; }).map(function (x) { return [x.code, x.name + (x.custom ? " (свой)" : "") + (x.hidden ? " (скрыт)" : "")]; });
+      var s2 = sel(opts, opts[0] && opts[0][0], { style: { width: "100%" } });
+      modal("Заменить «" + it.name + "»", h("div", null,
+        h("p", { class: "hint", style: { marginTop: 0 } }, "Пункт используется в " + it.used + " записях. Они перейдут на выбранный пункт, а «" + it.name + "» будет удалён."),
+        field("Заменить на", s2)),
+        [{ text: "Заменить и удалить", cls: "pri", fn: async function () {
+          var r = await POST("/api/refs/custom/" + encodeURIComponent(it.code) + "/replace", { target: s2.value });
+          toast("Перенесено записей: " + r.moved); route();
+        } }]);
+    }
+    function draw() {
+      clear(tb);
+      var f = q.value.trim().toLowerCase();
+      L.items.filter(function (it) { return (showHidden.checked || !it.hidden) && (!f || it.name.toLowerCase().indexOf(f) >= 0); }).forEach(function (it, i) {
+        var acts = h("td", { class: "acts" });
+        if (it.custom) {
+          acts.appendChild(h("button", { class: "sm", onclick: function () {
+            var n2 = h("input", { value: it.name, style: { width: "100%" } });
+            modal("Переименовать свой пункт", h("div", null, field("Название", n2),
+              h("div", { class: "hint" }, it.used ? "Название изменится и в " + it.used + " записях, где пункт выбран." : "")),
+              [{ text: "Сохранить", cls: "pri", fn: async function () {
+                await PUT("/api/refs/custom/" + encodeURIComponent(it.code), { name: n2.value }); toast("Сохранено"); route();
+              } }]);
+          } }, SG.ico("pen", "mr"), "Переименовать"));
+          if (it.used) acts.appendChild(h("button", { class: "sm", onclick: function () { replaceDlg(it); } }, SG.ico("right-left", "mr"), "Заменить на…"));
+          else acts.appendChild(h("button", { class: "sm danger", onclick: safe(async function () {
+            if (!confirmBox("Удалить свой пункт «" + it.name + "»?")) return;
+            await DEL("/api/refs/custom/" + encodeURIComponent(it.code)); toast("Удалено"); route();
+          }) }, SG.ico("trash-can", "mr"), "Удалить"));
+        } else {
+          acts.appendChild(h("button", { class: "sm", onclick: safe(async function () {
+            await PUT("/api/refs/hidden", { list: key, code: it.code, hidden: !it.hidden }); it.hidden = !it.hidden; draw();
+          }) }, SG.ico(it.hidden ? "eye" : "eye-slash", "mr"), it.hidden ? "Показать" : "Скрыть"));
+        }
+        tb.appendChild(h("tr", { class: it.hidden ? "muted" : "" }, h("td", { class: "n" }, String(i + 1)), h("td", null, it.name, it.short ? h("span", { class: "muted" }, " · " + it.short) : null),
+          h("td", null, it.custom ? h("span", { class: "pill ok" }, "свой") : h("span", { class: "muted" }, it.code)),
+          h("td", null, it.hidden ? "скрыт" : (it.custom ? (L.tracked ? "записей: " + it.used : "") : "")), acts));
+      });
+      if (!tb.firstChild) tb.appendChild(h("tr", null, h("td", { colspan: 5, class: "muted" }, "Ничего не найдено")));
+    }
+    q.oninput = draw; showHidden.onchange = draw;
+    $main.appendChild(h("div", { class: "card" },
+      h("div", { class: "bar" }, h("b", null, "Список"), ls, q, h("label", { class: "chk-inline" }, showHidden, " показать скрытые")),
+      L.description ? h("div", { class: "hint" }, L.description) : null,
+      h("div", { class: "bar", style: { marginTop: "10px" } }, nm, add),
+      h("div", { class: "hint" }, "Общий пункт удалить нельзя — его можно скрыть. Свой пункт можно удалить, если он нигде не используется; используемый пункт удаляется через «Заменить на…»."),
+      h("table", { class: "t" }, h("thead", null, h("tr", null, h("th", { class: "n" }, "№"), h("th", null, "Название"), h("th", null, "Код"), h("th", null, "Состояние"), h("th"))), tb)));
+    nm.addEventListener("keydown", function (e) { if (e.key === "Enter") add.click(); });
+    draw();
+  }
+
   ROUTES.admin = async function (params) {
     head("Администрирование");
     var tab = params.tab || "users";
-    var tabs = [["users", "Пользователи"], ["features", "Функции программы"], ["rules", "Настройки и правила"], ["fields", "Тип и поля"], ["transfer", "Перенос данных"], ["startschool", "Импорт из «Старт ШКОЛА»"], ["schooltest", "Связь с SchoolTest"], ["https", "HTTPS и адрес"], ["backup", "Резервные копии"], ["audit", "Журнал действий"]];
+    var tabs = [["users", "Пользователи", "users"], ["features", "Функции программы", "toggle-on"], ["rules", "Настройки и правила", "sliders"], ["fields", "Тип и поля", "building-columns"],
+      ["refs", "Справочники", "book-bookmark"], ["transfer", "Перенос данных", "right-left"], ["startschool", "Импорт из «Старт ШКОЛА»", "upload", "startschool"], ["schooltest", "Связь с SchoolTest", "link", "schooltest"],
+      ["https", "HTTPS и адрес", "certificate"], ["backup", "Резервные копии", "database"], ["audit", "Журнал действий", "clipboard-list"]];
     if (deptMode()) tabs = tabs.filter(function (t) { return t[0] !== "startschool"; });
+    // вкладки отключённых функций не показываются (включить их снова можно во «Функциях программы»)
+    tabs = tabs.filter(function (t) { return !t[3] || featOn(t[3]); });
+    if (!tabs.some(function (t) { return t[0] === tab; })) tab = "users";
     $main.appendChild(h("div", { class: "tabs" }, tabs.map(function (t) {
-      return h("a", { href: "javascript:void 0", class: tab === t[0] ? "on" : "", onclick: function () { params.tab = t[0]; setParams(params); route(); } }, t[1]);
+      return h("a", { href: "javascript:void 0", class: tab === t[0] ? "on" : "", onclick: function () { params.tab = t[0]; setParams(params); route(); } }, SG.ico(t[2]), t[1]);
     })));
     if (tab === "https") { await tabHttps($main); return; }
     if (tab === "users") {
@@ -2389,30 +2778,36 @@
     } else if (tab === "features") {
       var FL = S.me.feature_list || [];
       var st = Object.assign({}, S.me.features);
-      var box = h("div", { class: "card" }, h("h2", { style: { marginTop: 0 } }, "Функции программы"),
-        h("p", { class: "hint" }, "Снимите отметку с функций, которыми учреждение не пользуется: пункт исчезнет из меню у всех пользователей, а сама функция будет закрыта. Данные не удаляются — при повторном включении всё вернётся."));
-      var groups = {};
+      var GI = { "Работа": "briefcase", "Анализ": "chart-column", "Администрирование": "gears" };
+      var groups = {}, cards = [];
       FL.forEach(function (f) { (groups[f.group] = groups[f.group] || []).push(f); });
       Object.keys(groups).forEach(function (g) {
-        box.appendChild(h("h3", null, g));
-        groups[g].forEach(function (f) {
+        cards.push(setCard(GI[g] || "toggle-on", g, groups[g].map(function (f) {
           var c = h("input", { type: "checkbox", checked: st[f.key] !== false });
           c.onchange = function () { st[f.key] = c.checked; };
-          box.appendChild(h("label", { style: { display: "block", margin: "4px 0" } }, c, " ", f.name,
-            f.key === "journal" ? h("span", { class: "muted", style: { fontSize: "12px" } }, " — без журнала программа работает в режиме «только ведомости»") : null));
-        });
+          return setRow(f.name, f.key === "journal" ? "Без журнала программа работает в режиме «только ведомости»" : null, c);
+        })));
       });
       var upd = h("input", { type: "checkbox" });
       try { var U0 = await GET("/api/update_check"); upd.checked = U0.enabled !== false; } catch (e) { upd.checked = true; }
-      box.appendChild(h("h3", null, "Обновления"));
-      box.appendChild(h("label", { style: { display: "block", margin: "4px 0" } }, upd, " Проверять наличие новой версии на GitHub (нужен доступ в интернет; данные учреждения не передаются)"));
-      box.appendChild(h("div", { class: "bar", style: { marginTop: "12px" } }, h("button", { class: "pri", onclick: safe(async function () {
+      cards.push(setCard("arrows-rotate", "Обновления", [setRow("Проверять наличие новой версии", "Нужен доступ в интернет; данные учреждения не передаются", upd)]));
+      var half = Math.ceil(cards.length / 2);
+      $main.appendChild(h("p", { class: "hint", style: { marginTop: 0 } }, "Выключите функции, которыми учреждение не пользуется: пункт исчезнет из меню у всех пользователей, а сама функция будет закрыта. Данные не удаляются — при повторном включении всё вернётся."));
+      $main.appendChild(h("div", { class: "set-grid" }, h("div", null, cards.slice(0, 1)), h("div", null, cards.slice(1))));
+      $main.appendChild(h("div", { class: "bar" }, h("button", { class: "pri", onclick: safe(async function () {
         S.me.features = await PUT("/api/features", st);
         await PUT("/api/update_check", { enabled: upd.checked });
         toast("Сохранено"); renderShell(); route();
-      }) }, "Сохранить")));
-      $main.appendChild(box);
+      }) }, SG.ico("floppy-disk", "mr"), "Сохранить")));
     } else if (tab === "fields") {
+      (function () {
+        var cs = sel([["BY", "Беларусь"], ["RU", "Россия"]], S.me.country || "BY");
+        $main.appendChild(h("div", { class: "card" }, h("h2", { style: { marginTop: 0 } }, "Страна"),
+          h("div", { class: "bar" }, cs, h("button", { class: "pri", onclick: safe(async function () {
+            await PUT("/api/country", { country: cs.value }); S.me = await GET("/api/me"); toast("Сохранено"); renderShell(); route();
+          }) }, "Сохранить страну")),
+          h("div", { class: "hint" }, "От страны зависят списки справочников (типы учреждений, формы обучения, предметы) и формы отчётов.")));
+      })();
       $main.appendChild(h("div", { class: "card" }, h("h2", { style: { marginTop: 0 } }, "Тип организации"),
         h("div", { class: "bar" },
           (function () { var s = sel(S.me.org_types.map(function (o) { return [o.code, o.name]; }), S.me.org_type);
@@ -2437,6 +2832,8 @@
         h("div", { class: "hint" }, "Отмеченные поля убираются из карточек учащихся и сотрудников: их не видят и не заполняют другие пользователи. Фамилия скрыта быть не может.")));
       $main.appendChild(hideCard("students", "Поля учащихся"));
       $main.appendChild(hideCard("staff", "Поля сотрудников"));
+    } else if (tab === "refs") {
+      await adminRefs(params);
     } else if (tab === "startschool") {
       await startSchoolImport();
     } else if (tab === "schooltest") {
@@ -2454,30 +2851,43 @@
         h("div", { class: "hint" }, "Файл .sgdb читается только программой SchoolGrade той же или новой версии.")));
     } else if (tab === "rules") {
       var on = journalOn();
-      $main.appendChild(h("div", { class: "card" }, h("h2", { style: { marginTop: 0 } }, "Режим работы"),
-        h("div", { class: "bar" }, h("span", { class: "pill " + (on ? "ok" : "warn") }, on ? "Электронный журнал включён" : "Только ведомости (журнал отключён)"),
-          h("button", { class: on ? "" : "pri", onclick: safe(async function () {
-            var msg = on ? "Отключить электронный журнал? Учителя будут вводить только отметки за четверти, год, экзамен и итоговые в ведомостях. Уже введённые уроки и текущие отметки сохранятся и вернутся при повторном включении."
-              : "Включить электронный журнал (уроки, текущие отметки, пропуски)?";
-            if (!confirmBox(msg)) return;
-            S.me.features = await PUT("/api/features", { journal: !on }); renderShell(); route();
-          }) }, on ? "Отключить журнал — только ведомости" : "Включить электронный журнал")),
-        h("div", { class: "hint" }, "В режиме «только ведомости» скрыты журнал, ввод уроков и текущих отметок, отчёт о пропусках. Ведомости класса, отметки по предметам, поведение, отчёты и выгрузка в отдел образования работают как обычно.")));
       var r = S.me.rules;
-      var f = buildForm([{ k: "grade_scale", label: "Система оценивания", type: "select", options: [[10, "10-балльная (Беларусь)"], [5, "5-балльная (Россия)"]], wide: true },
-        { k: "min_marks_quarter", label: "Минимум текущих отметок для отметки за четверть", type: "number" },
+      var f = buildForm([{ k: "grade_scale", label: "Система оценивания", type: "select", options: [[10, "10-балльная (Беларусь)"], [5, "5-балльная (Россия)"]] },
+        { k: "min_marks_quarter", label: "Минимум текущих отметок", type: "number" },
         { k: "min_marks_quarter_1h", label: "…если предмет 1 час в неделю", type: "number" },
-        { k: "kz_min_point", label: "«Качество знаний»: доля отметок не ниже (балл)", type: "number" },
-        { k: "unexcused_na_as_zero", label: "н/а без уважительной причины = 0 при расчёте годовой", type: "check" },
-        { k: "show_left_students", label: "Показывать выбывших учащихся в журналах (серым, без возможности ввода отметок)", type: "check", wide: true },
-        { k: "pc_numbers", label: "Учёт номеров ПК учащихся (рассадка в компьютерных классах, столбец «ПК» в журнале)", type: "check", wide: true, def: true }], r);
-      $main.appendChild(h("div", { class: "card" }, f, h("div", { class: "bar", style: { marginTop: "12px" } }, h("button", { class: "pri", onclick: safe(async function () {
+        { k: "kz_min_point", label: "«Качество знаний»", type: "number" },
+        { k: "unexcused_na_as_zero", label: "н/а без уважительной причины = 0", type: "check" },
+        { k: "show_left_students", label: "Выбывшие в журналах", type: "check" },
+        { k: "pc_numbers", label: "Номера ПК учащихся", type: "check", def: true }], r);
+      var I = f.inputs;
+      var modeBtn = h("button", { class: on ? "" : "pri", onclick: safe(async function () {
+        var msg = on ? "Отключить электронный журнал? Учителя будут вводить только отметки за четверти, год, экзамен и итоговые в ведомостях. Уже введённые уроки и текущие отметки сохранятся и вернутся при повторном включении."
+          : "Включить электронный журнал (уроки, текущие отметки, пропуски)?";
+        if (!confirmBox(msg)) return;
+        S.me.features = await PUT("/api/features", { journal: !on }); renderShell(); route();
+      }) }, on ? "Только ведомости" : "Включить журнал");
+      var save = safe(async function () {
         var rv = f.values(); rv.grade_scale = Number(rv.grade_scale);
         await PUT("/api/rules", rv); S.me = await GET("/api/me"); toast("Сохранено"); route();
-      }) }, "Сохранить")),
-        h("div", { class: "hint" }, "Значения по умолчанию соответствуют Правилам проведения аттестации учащихся при освоении содержания образовательных программ общего среднего образования (постановление Министерства образования РБ от 11.07.2022 № 184 с изменениями). При изменении законодательства скорректируйте параметры здесь. ",
-          (scaleMax() === 5 ? "СОУ рассчитывается по весам: 5–100%, 4–64%, 3–36%, 2–16%, 1–7%." : "СОУ рассчитывается по весам: 10–100%, 9–96%, 8–90%, 7–74%, 6–55%, 5–45%, 4–40%, 3–32%, 2–20%, 1–12%.") +
-          " При смене шкалы существующие отметки не пересчитываются: переключайте её до начала учебного года.")));
+      });
+      $main.appendChild(h("div", { class: "set-grid" },
+        h("div", null,
+          setCard("book-open", "Режим работы", [
+            setRow(on ? "Электронный журнал включён" : "Только ведомости (журнал отключён)",
+              "В режиме «только ведомости» скрыты журнал, ввод уроков и текущих отметок, отчёт о пропусках. Ведомости, отметки по предметам, поведение, отчёты и выгрузка в отдел образования работают как обычно.", modeBtn)]),
+          setCard("scale-balanced", "Отметки", [
+            setRow("Система оценивания", "Переключайте до начала учебного года: существующие отметки не пересчитываются", I.grade_scale),
+            setRow("Минимум текущих отметок за четверть", "Меньше — отметка за четверть не выставляется", I.min_marks_quarter),
+            setRow("…если предмет 1 час в неделю", null, I.min_marks_quarter_1h),
+            setRow("«Качество знаний»: отметки не ниже", "Балл, начиная с которого отметка считается качественной", I.kz_min_point),
+            setRow("н/а без уважительной причины = 0", "При расчёте годовой отметки", I.unexcused_na_as_zero)])),
+        h("div", null,
+          setCard("book", "Журналы", [
+            setRow("Показывать выбывших учащихся", "Серым, без возможности ввода отметок", I.show_left_students),
+            setRow("Учёт номеров ПК учащихся", "Рассадка в компьютерных классах и столбец «ПК» в журнале", I.pc_numbers)]),
+          h("div", { class: "hint", style: { margin: "0 4px 14px" } }, "Значения по умолчанию соответствуют Правилам проведения аттестации учащихся при освоении содержания образовательных программ общего среднего образования (постановление Министерства образования РБ от 11.07.2022 № 184 с изменениями). ",
+            (scaleMax() === 5 ? "СОУ рассчитывается по весам: 5–100%, 4–64%, 3–36%, 2–16%, 1–7%." : "СОУ рассчитывается по весам: 10–100%, 9–96%, 8–90%, 7–74%, 6–55%, 5–45%, 4–40%, 3–32%, 2–20%, 1–12%.")),
+          h("div", { class: "bar" }, h("button", { class: "pri", onclick: save }, SG.ico("floppy-disk", "mr"), "Сохранить")))));
     } else if (tab === "backup") {
       var list = await GET("/api/backups");
       $main.appendChild(h("div", { class: "bar" }, h("button", { class: "pri", onclick: safe(async function () { var b = await POST("/api/backups"); toast("Создана копия " + b.name); route(); }) }, "Создать резервную копию"),
@@ -3538,7 +3948,7 @@
   }
   var HELP_ICONS = { start: "rocket", journal: "book-open", ktp: "list-check", classes: "school", teacher: "chalkboard-user", schedule: "calendar-days", analysis: "chart-pie", admin: "gears", network: "network-wired", kiosk: "display", pulse: "bolt", tests: "square-check", faq: "circle-question" };
   ROUTES.help = async function (params) {
-    var H = window.SG_HELP || [];
+    var H = (window.I18N && I18N.lang() === "be" && window.SG_HELP_BE) || window.SG_HELP || [];
     head("Как пользоваться", "Руководство пользователя SchoolGrade — по разделам (вкладки) и с поиском по всему тексту");
     var q = h("input", { type: "search", placeholder: "Поиск: например, «подгруппы», «пароль», «КТП»", value: params.q || "", style: { width: "320px" } });
     $main.appendChild(h("div", { class: "bar" }, q));

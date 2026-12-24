@@ -51,7 +51,7 @@ class V17Test(TP.PulseTest):
             TP.ui_login(p, self.base, "admin", "Secret123")
             p.click(".tabbar button[data-more]")
             p.wait_for_selector(".more-sheet a.mi")
-            p.query_selector_all(".more-sheet a.mi")[2].click()
+            p.click(".more-sheet a.mi[href='#/journal']")
             p.wait_for_timeout(600)
             self.assertTrue(p.query_selector(".tabbar"))
             self.assertFalse(p.query_selector(".login"))

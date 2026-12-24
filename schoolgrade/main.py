@@ -203,6 +203,27 @@ def run_gui(app, srv, cfg, data_dir):
         except AttributeError:
             webbrowser.open("file://" + data_dir)
 
+    def reset_admin():
+        if not st["app"]:
+            messagebox.showinfo(APP_NAME, "Сервер работает как служба. Для сброса пароля временно отключите автозапуск.")
+            return
+        if not messagebox.askyesno(APP_NAME, "Сбросить пароль пользователя admin?\n"
+                                             "Будет создан временный пароль, который нужно сменить при входе."):
+            return
+        pw = auth.reset_admin(st["app"].db)
+        st["app"].db.audit(None, "127.0.0.1", "admin_reset", "из окна сервера")
+        win = tk.Toplevel(root)
+        win.title(APP_NAME)
+        win.configure(bg=bg)
+        tk.Label(win, text="Логин: admin\nВременный пароль:", bg=bg, font=("Segoe UI", 10)).pack(padx=20, pady=(14, 4))
+        e = tk.Entry(win, font=("Consolas", 14), justify="center", width=14)
+        e.insert(0, pw)
+        e.configure(state="readonly")
+        e.pack(padx=20)
+        tk.Label(win, text="Запишите его — после закрытия окна он больше не будет показан.", bg=bg, fg="#a33",
+                 font=("Segoe UI", 8)).pack(padx=20, pady=6)
+        tk.Button(win, text="Закрыть", command=win.destroy, width=12).pack(pady=(0, 12))
+
     def service_on():
         return winservice.status() != "none"
 
@@ -223,9 +244,21 @@ def run_gui(app, srv, cfg, data_dir):
     def check_updates():
         upd.check(False)
 
+    def support():
+        import struct
+        import urllib.parse
+        school = ""
+        try:
+            school = (st["app"].db.get_setting("school", {}) or {}).get("Наименование", "") if st["app"] else ""
+        except Exception:  # noqa
+            pass
+        webbrowser.open("https://id.oo-syp.ru/support.php?" + urllib.parse.urlencode(
+            {"from": "schoolgrade", "ver": APP_VERSION, "bits": 64 if struct.calcsize("P") == 8 else 32, "school": school}))
+
     items = [("Открыть программу", open_browser, "primary"), ("Копировать адрес", copy_url, "secondary"),
              ("Резервная копия", backup_now, "secondary"), ("Папка с данными", open_folder, "secondary"),
-             ("Проверить обновления", check_updates, "secondary"), ("Остановить", quit_app, "danger")]
+             ("Сбросить пароль", reset_admin, "secondary"), ("Проверить обновления", check_updates, "secondary"),
+             ("Техподдержка", support, "secondary"), ("Остановить", quit_app, "danger")]
     for i, (text, cmd, kind) in enumerate(items):
         winui.FlatButton(btns, th, text, cmd, kind=kind).grid(row=i // 3, column=i % 3, padx=3, pady=3, sticky="ew")
     for c in range(3):
@@ -290,8 +323,12 @@ def run_gui(app, srv, cfg, data_dir):
                     break
                 time.sleep(0.5)
             if winservice.status() == "running":
+                from . import tray
+                tray.register(APP_NAME, cfg["port"], data_dir)
+                tray.start_detached(cfg["port"], data_dir)
                 messagebox.showinfo(APP_NAME, "Автозапуск настроен, сервер работает в фоне и будет стартовать вместе с компьютером "
-                                    "(до входа пользователя в систему).")
+                                    "(до входа пользователя в систему).\n\nВ области уведомлений (рядом с часами) появится значок программы: "
+                                    "через него можно открыть программу, а закрыть её — только с логином и паролем администратора.")
             else:
                 var.set(False)
                 why = ""
@@ -307,6 +344,8 @@ def run_gui(app, srv, cfg, data_dir):
         else:
             code = winservice.run_elevated("--service-remove")
             if winservice.status() == "none":
+                from . import tray
+                tray.unregister(APP_NAME)
                 messagebox.showinfo(APP_NAME, "Служба удалена. Сервер продолжает работать из этого окна.")
                 restart_local()
             else:
@@ -411,6 +450,14 @@ def run_headless(data_dir, cfg):
         return 1
     threading.Thread(target=backup_loop, args=(app, int(cfg.get("backup_keep", 30))), daemon=True).start()
     print("%s: сервер запущен, порт %s" % (time.strftime("%Y-%m-%d %H:%M:%S"), cfg["port"]))
+
+    def on_shutdown():          # «Закрыть программу» в значке (после проверки администратора)
+        print("%s: остановлен администратором из значка" % time.strftime("%Y-%m-%d %H:%M:%S"))
+        app.stopped = True
+        srv.stop()
+        app.db.close()
+        os._exit(0)
+    app.on_shutdown = on_shutdown
     try:
         while True:
             time.sleep(3600)
@@ -428,6 +475,7 @@ def run_as_service(data_dir, cfg):
         app = init_app(data_dir)
         holder["app"] = app
         holder["srv"] = start_server(app, cfg)
+        app.on_shutdown = lambda: (stop(), os._exit(0))
         threading.Thread(target=backup_loop, args=(app, int(cfg.get("backup_keep", 30))), daemon=True).start()
         print("%s: служба запущена, порт %s" % (time.strftime("%Y-%m-%d %H:%M:%S"), cfg["port"]))
 
@@ -439,6 +487,24 @@ def run_as_service(data_dir, cfg):
 
     winservice.run_service(start, stop)
     return 0
+
+
+def _support_url(data_dir):
+    def url():
+        import struct
+        import urllib.parse
+        school = ""
+        try:
+            import sqlite3
+            c = sqlite3.connect(os.path.join(data_dir, "schoolgrade.db"))
+            v = c.execute("SELECT value FROM settings WHERE key='school'").fetchone()
+            c.close()
+            school = (json.loads(v[0]) or {}).get("Наименование", "") if v else ""
+        except Exception:  # noqa
+            pass
+        return "https://id.oo-syp.ru/support.php?" + urllib.parse.urlencode(
+            {"from": "schoolgrade", "ver": APP_VERSION, "bits": 64 if struct.calcsize("P") == 8 else 32, "school": school})
+    return url
 
 
 def main(argv=None):
@@ -456,6 +522,7 @@ def main(argv=None):
     ap.add_argument("--headless", action="store_true", help="сервер без окна (автозапуск через планировщик)")
     ap.add_argument("--service-start", action="store_true")
     ap.add_argument("--service-stop", action="store_true")
+    ap.add_argument("--tray", action="store_true", help="значок в области уведомлений (при автозапуске)")
     args = ap.parse_args(argv)
 
     data_dir = os.path.abspath(args.data) if args.data else default_data_dir()
@@ -469,6 +536,9 @@ def main(argv=None):
         cfg["host"] = "127.0.0.1"
     if args.nobrowser:
         cfg["open_browser"] = False
+    if args.tray:
+        from . import tray
+        return tray.run(APP_NAME, cfg["port"], "X-SchoolGrade", os.path.join(resource_dir(), "icon.ico"), support_url=_support_url(data_dir))
     if args.service_install or args.service_remove or args.service_start or args.service_stop:
         return _service_cmd(args, data_dir, cfg)
     if args.service:
