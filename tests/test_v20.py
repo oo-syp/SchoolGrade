@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Версия 2.0: страна, мастер первого запуска, справочники СЮП со своими пунктами, удаление учётки DEV."""
+"""Версия 2.0: страна, мастер первого запуска, справочники со своими пунктами, удаление учётки DEV."""
 import json
 import os
 import sys
@@ -158,6 +158,25 @@ class V20Test(unittest.TestCase):
         self.assertEqual(db.val("SELECT must_change FROM users WHERE login='admin'"), 1)
 
 
+    def test_00_refs_21(self):
+        """2.1: переключатель автоустановки, адрес техподдержки из справочника, сообщение и совпадения."""
+        c = self.c
+        me = c.call("GET", "/api/me")
+        self.assertEqual(me["support_url"], "https://id.syp.by/support.php")
+        self.assertIsNone(me.get("refs_notice"))
+        st = c.call("GET", "/api/refs")
+        self.assertTrue(st["auto_install"])
+        self.assertTrue(st["auto_check"])
+        self.assertEqual(st["links"]["tests_catalog"], "https://media.syp.by/programs/tests")
+        c.call("PUT", "/api/refs/settings", {"auto_install": False})
+        st = c.call("GET", "/api/refs")
+        self.assertFalse(st["auto_install"])
+        self.assertTrue(st["auto_check"])
+        c.call("PUT", "/api/refs/settings", {"auto_install": True})
+        self.assertEqual(c.call("GET", "/api/refs/merge")["merge"], [])
+        c.call("POST", "/api/refs/notice/dismiss", {})
+
+
 class Sign20(unittest.TestCase):
     def test_ed25519_rfc8032_vector(self):
         from schoolgrade import updsign as U
@@ -197,6 +216,7 @@ class Sign20(unittest.TestCase):
         self.assertIn("qr.js", html)
         from schoolgrade import tray
         self.assertIn("--tray", tray.tray_command(8080))
+
 
 
 

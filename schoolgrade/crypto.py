@@ -20,7 +20,7 @@ _MARK = "\x01sg1:"   # префикс зашифрованного значен�
 
 # Чувствительные поля, которые обфусцируются в постоянной базе
 SENSITIVE = {
-    "students": ["personal_no", "address", "phone", "parents", "parents_phone", "social", "note", "extra"],
+    "students": ["personal_no", "address", "phone", "parents", "parents_phone", "social", "note", "extra", "dev_disorder", "disability_group"],
     "staff": ["phone", "email", "note", "extra", "birth_date", "hire_date"],
     "parents": ["phone", "work", "note"],
     "student_social": ["categories", "note"],

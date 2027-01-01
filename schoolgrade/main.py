@@ -110,6 +110,15 @@ def urls(port, host):
     return v15.addresses(port) + ["http://127.0.0.1:%d" % port]
 
 
+def _refs_background(app):
+    """2.1: проверка справочников при запуске программы и затем раз в сутки (администратору открывать программу не нужно)."""
+    try:
+        from . import api
+        api.refs().start_background()
+    except Exception as e:  # noqa — справочник не должен мешать запуску
+        sys.stderr.write("Справочники: %s\n" % e)
+
+
 def start_server(app, cfg):
     """Запустить HTTP/HTTPS-сервер. Бросает OSError, если порт занят."""
     srv = ServerThread(app, cfg["host"], int(cfg["port"]))
@@ -117,6 +126,7 @@ def start_server(app, cfg):
     from . import v15
     v15.apply_tls()
     srv.start()
+    _refs_background(app)
     return srv
 
 
@@ -254,7 +264,7 @@ def run_gui(app, srv, cfg, data_dir):
             school = (st["app"].db.get_setting("school", {}) or {}).get("Наименование", "") if st["app"] else ""
         except Exception:  # noqa
             pass
-        webbrowser.open("https://id.oo-syp.ru/support.php?" + urllib.parse.urlencode(
+        webbrowser.open(_support_base(data_dir) + "?" + urllib.parse.urlencode(
             {"from": "schoolgrade", "ver": APP_VERSION, "bits": 64 if struct.calcsize("P") == 8 else 32, "school": school}))
 
     items = [("Открыть программу", open_browser, "primary"), ("Копировать адрес", copy_url, "secondary"),
@@ -499,6 +509,12 @@ def run_as_service(data_dir, cfg):
     return 0
 
 
+def _support_base(data_dir):
+    """Адрес формы техподдержки: из справочника (список «links») или встроенный на syp.by."""
+    from . import refs as _rf
+    return _rf.link_offline(data_dir, "support")
+
+
 def _support_url(data_dir):
     def url():
         import struct
@@ -512,7 +528,7 @@ def _support_url(data_dir):
             school = (json.loads(v[0]) or {}).get("Наименование", "") if v else ""
         except Exception:  # noqa
             pass
-        return "https://id.oo-syp.ru/support.php?" + urllib.parse.urlencode(
+        return _support_base(data_dir) + "?" + urllib.parse.urlencode(
             {"from": "schoolgrade", "ver": APP_VERSION, "bits": 64 if struct.calcsize("P") == 8 else 32, "school": school})
     return url
 

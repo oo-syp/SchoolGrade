@@ -20,7 +20,8 @@ STAFF_FIELDS = ["last_name", "first_name", "middle_name", "position", "education
                 "gender", "birth_date", "hire_date", "phone", "email", "pc_skill", "subjects_text", "note", "active", "chair_id"]
 STUDENT_FIELDS = ["last_name", "first_name", "middle_name", "gender", "birth_date", "personal_no", "address", "phone",
                   "arrived_from", "study_form", "health_group", "pe_group", "language1", "foreign1", "foreign2",
-                  "family_type", "parents", "parents_phone", "social", "hobbies", "note", "status", "left_date", "left_reason"]
+                  "family_type", "parents", "parents_phone", "social", "hobbies", "note", "status", "left_date", "left_reason",
+                  "dev_disorder", "disability_group"]
 
 SCHOOL_FIELDS = [
     ("Общие данные", ["Наименование", "Полное наименование", "Номер", "Подчинённость (вышестоящий орган)",
@@ -30,7 +31,7 @@ SCHOOL_FIELDS = [
                   "Сайт", "Председатель профкома", "Председатель попечительского совета"]),
     ("Оснащённость", ["Библиотечный фонд", "Количество учебных пособий", "Музей", "Пункт коррекционно-педагогической помощи",
                       "Кабинетов информатики", "Рабочих мест в кабинетах информатики", "Всего компьютеров",
-                      "Мультимедийных проекторов / интерактивных панелей", "Доступ в Интернет (скорость)",
+                      "Мультимедийных проекторов / интерактивных панелей", "Виды оборудования", "Доступ в Интернет (скорость)",
                       "Автобусов на балансе", "Автомобилей для учебных целей"]),
     ("Здания и сооружения", ["Зданий", "Учебных помещений", "Ученических мест", "Мастерских", "Общая площадь зданий, м²",
                              "Площадь спортивного зала, м²", "Столовая (мест)", "Учащихся, получающих горячее питание",
@@ -484,12 +485,15 @@ def api_me(req):
     years = db().q("SELECT * FROM years ORDER BY start_date DESC")
     cy = current_year()
     dicts = dict(DICTS)
-    refs_pending = None
+    refs_pending = refs_notice = None
+    support_url = RF.LINK_DEFAULTS["support"]
     try:
         dicts.update(refs_dicts())
+        support_url = refs().link("support")
         if u["can_admin"]:
             refs().auto_check()
             refs_pending = refs().pending_for_user()
+            refs_notice = refs().notice_for_user()
     except Exception:  # noqa — справочник не должен мешать входу
         pass
     u["tour_done"] = str(u["id"]) in (db().get_setting("tour_done", {}) or {})
@@ -499,7 +503,7 @@ def api_me(req):
     elif cn == "RU":
         dicts["year_result"] = YEAR_RESULT_RU
     u["role_name"] = TM.role_names(ot, auth.ROLES).get(u["role"], u["role_name"])
-    return {"user": u, "ui_lang": db().get_setting("ui_lang", "ru") or "ru", "country": db().get_setting("country", "") or "", "refs_pending": refs_pending, "years": years, "current_year": cy, "rules": R.rules(db()),
+    return {"user": u, "ui_lang": db().get_setting("ui_lang", "ru") or "ru", "country": db().get_setting("country", "") or "", "refs_pending": refs_pending, "refs_notice": refs_notice, "support_url": support_url, "years": years, "current_year": cy, "rules": R.rules(db()),
             "roles": TM.role_names(ot, auth.ROLES), "dicts": dicts, "school_fields": school_fields(),
             "mode": TM.mode_of(ot), "terms": TM.pairs(ot, cn, db().get_setting("student_word", "auto") or "auto"),
             "student_word": db().get_setting("student_word", "auto") or "auto", "student_words": TM.STUDENT_WORD_NAMES,
@@ -630,8 +634,8 @@ def _seed_subjects_for_org(t):
                 names.append(nm)
     from .db import SUBJECT_SHORT
     for i, nm in enumerate(names):
-        db().ex("INSERT INTO subjects(name,short,sort,eval_type,category) VALUES(?,?,?,?,'subject')",
-                (nm, SUBJECT_SHORT.get(nm, ""), (i + 1) * 10, plans.eval_for(nm)))
+        db().ex("INSERT INTO subjects(name,short,sort,eval_type,category,ref_code) VALUES(?,?,?,?,'subject',?)",
+                (nm, SUBJECT_SHORT.get(nm, ""), (i + 1) * 10, plans.eval_for(nm), _subject_ref_code(nm)))
 
 
 @router.route("PUT", "/api/hidden_fields")
@@ -739,8 +743,8 @@ def api_promote(req, yid):
                 if nc:
                     ncid = nc["id"]
                 else:
-                    ncid = db().ex("INSERT INTO classes(year_id,grade,letter,teacher_id,profile) VALUES(?,?,?,?,?)",
-                                   (dst, grade, c["letter"], c["teacher_id"], c["profile"]))
+                    ncid = db().ex("INSERT INTO classes(year_id,grade,letter,teacher_id,profile,class_type,study_level) VALUES(?,?,?,?,?,?,?)",
+                                   (dst, grade, c["letter"], c["teacher_id"], c["profile"], c.get("class_type") or "", c.get("study_level") or ""))
                     created += 1
                     if grade == c["grade"] + 1:
                         for a in db().q("SELECT * FROM assignments WHERE class_id=?", (c["id"],)):
@@ -761,7 +765,44 @@ PENDING_DELETE = {}   # token -> {"sid":int, "code":str, "ts":float}
 
 @router.route("GET", "/api/subjects")
 def api_subjects(req):
-    return db().q("SELECT * FROM subjects ORDER BY sort, name")
+    try:
+        SR.bind_all(db(), refs())          # 2.1: предметы без кода привязываются к справочнику по названию
+    except Exception:  # noqa — справочник не должен мешать списку предметов
+        pass
+    rows = db().q("SELECT * FROM subjects ORDER BY sort, name")
+    for r in rows:
+        r["in_refs"] = bool(r.get("ref_code"))
+    return rows
+
+
+@router.route("GET", "/api/subjects/unbound")
+def api_subjects_unbound(req):
+    """Предметы, которым не нашлось пункта справочника по названию (привязать вручную или оставить как есть)."""
+    need_manage(req)
+    SR.bind_all(db(), refs())
+    return {"subjects": SR.unbound(db())}
+
+
+@router.route("PUT", "/api/subjects/:sid/bind")
+def api_subject_bind(req, sid):
+    """Ручная привязка предмета к пункту справочника (code) или снятие привязки (пустой code). Название не меняется."""
+    need_manage(req)
+    b = req.json()
+    code = str(b.get("code") or "")
+    if not code and b.get("name"):
+        code = SR.match(refs(), b["name"])
+        need(code, "«%s» нет в справочнике" % b["name"], 400)
+    if code:
+        need(refs().find("subjects", code), "Такого пункта нет в справочнике", 400)
+    db().ex("UPDATE subjects SET ref_code=? WHERE id=?", (code, int(sid)))
+    return {"ok": True}
+
+
+def _subject_ref_code(name):
+    try:
+        return SR.match(refs(), name)
+    except Exception:  # noqa
+        return ""
 
 
 @router.route("POST", "/api/subjects")
@@ -771,7 +812,8 @@ def api_subject_create(req):
     need(d.get("name"), "Укажите название предмета", 400)
     if d.get("category") in G.ATTEND_CATEGORIES:
         d["eval_type"] = "attend"
-    return {"id": insert("subjects", d)}
+    d["ref_code"] = _subject_ref_code(d["name"])
+    return {"id": insert("subjects", d), "in_refs": bool(d["ref_code"])}
 
 
 @router.route("PUT", "/api/subjects/:sid")
@@ -780,8 +822,13 @@ def api_subject_put(req, sid):
     d = pick(req.json(), SUBJECT_FIELDS)
     if d.get("category") in G.ATTEND_CATEGORIES:
         d["eval_type"] = "attend"
+    if d.get("name"):
+        cur = db().one("SELECT name, ref_code FROM subjects WHERE id=?", (int(sid),)) or {}
+        code = _subject_ref_code(d["name"])
+        # привязанный вручную предмет не теряет код, если название не менялось
+        d["ref_code"] = code if (code or cur.get("name") != d["name"]) else (cur.get("ref_code") or "")
     update("subjects", int(sid), d)
-    return {"ok": True}
+    return {"ok": True, "in_refs": bool(d.get("ref_code"))}
 
 
 def _subject_has_marks(sid):
@@ -982,7 +1029,8 @@ def api_class_create(req):
     letter = (d.get("letter") or "").strip().upper()
     need(not db().one("SELECT 1 FROM classes WHERE year_id=? AND grade=? AND letter=?", (yid, grade, letter)), "Такой класс уже есть", 400)
     cid = insert("classes", {"year_id": yid, "grade": grade, "letter": letter, "teacher_id": d.get("teacher_id") or None,
-                             "profile": d.get("profile", ""), "shift": d.get("shift") or 1, "room": d.get("room", ""),
+                             "profile": d.get("profile", ""), "class_type": d.get("class_type", ""),
+                             "study_level": d.get("study_level", ""), "edu_level": d.get("edu_level", ""), "shift": d.get("shift") or 1, "room": d.get("room", ""),
                              "faculty_id": int(d.get("faculty_id") or 0) or None})
     if d.get("add_subjects"):
         for sb in db().q("SELECT * FROM subjects WHERE active=1 ORDER BY sort"):
@@ -995,7 +1043,7 @@ def api_class_create(req):
 def api_class_put(req, cid):
     need_manage(req)
     d = req.json()
-    data = pick(d, ["grade", "letter", "profile", "shift", "room"])
+    data = pick(d, ["grade", "letter", "profile", "class_type", "study_level", "edu_level", "shift", "room"])
     if "teacher_id" in d:
         data["teacher_id"] = d["teacher_id"] or None
     if "faculty_id" in d:
@@ -1302,10 +1350,10 @@ def api_class_autoload(req, cid):
     names = plans.subjects_for_grade(c["grade"])
     added = 0
     for nm in names:
-        sb = db().one("SELECT * FROM subjects WHERE name=?", (nm,))
+        sb = SR.find_existing(db(), refs(), nm)     # 2.1: предмет со схожим названием (регистр, е/ё) повторно не создаётся
         if not sb:
-            sid = db().ex("INSERT INTO subjects(name,short,sort,eval_type,category) VALUES(?,?,?,?,'subject')",
-                          (nm, SUBJECT_SHORT.get(nm, ""), 100, plans.eval_for(nm)))
+            sid = db().ex("INSERT INTO subjects(name,short,sort,eval_type,category,ref_code) VALUES(?,?,?,?,'subject',?)",
+                          (nm, SUBJECT_SHORT.get(nm, ""), 100, plans.eval_for(nm), _subject_ref_code(nm)))
             sb = {"id": sid, "eval_type": plans.eval_for(nm)}
         if db().one("SELECT 1 FROM assignments WHERE class_id=? AND subject_id=? AND group_name=''", (cid, sb["id"])):
             continue
@@ -2833,6 +2881,7 @@ from . import rios  # noqa: E402,F401
 
 # ================================================================ 2.0: страна и справочники (SchoolRefs)
 from . import refs as RF  # noqa: E402
+from . import subjref as SR  # noqa: E402
 
 # где в данных программы хранятся значения из списков справочника (для «Заменить на…» и подсчёта использования)
 REFS_USAGE = {
@@ -2865,7 +2914,10 @@ def refs_dicts():
     out = {}
     for key, name in (("study_form", "study_forms"), ("foreign", "foreign_languages"), ("ilang", "instruction_languages"),
                       ("countries", "countries"), ("inst_type", "institution_types"), ("inst_kind", "institution_kinds"),
-                      ("subjects", "subjects"), ("medals", "medals")):
+                      ("subjects", "subjects"), ("medals", "medals"), ("family_traits", "family_traits"),
+                      ("development_disorders", "development_disorders"), ("disability_groups", "disability_groups"),
+                      ("class_types", "class_types"), ("class_profiles", "class_profiles"), ("study_levels", "study_levels"),
+                      ("education_levels", "education_levels"), ("equipment", "equipment")):
         out[name if key == name else key] = R_.names(name)
     if not out["study_form"]:
         out["study_form"] = DICTS["study_form"]
@@ -3032,7 +3084,27 @@ def api_refs_upload(req):
 @router.route("PUT", "/api/refs/settings")
 def api_refs_settings(req):
     need_admin(req)
-    db().set_setting("refs_auto_check", bool(req.json().get("auto_check")))
+    b = req.json()
+    if "auto_check" in b:
+        db().set_setting("refs_auto_check", bool(b.get("auto_check")))
+    if "auto_install" in b:
+        on = bool(b.get("auto_install"))
+        db().set_setting("refs_auto_install", on)
+        db().audit(req.user, req.ip, "refs_auto_install_on" if on else "refs_auto_install_off")
+    return {"ok": True}
+
+
+@router.route("GET", "/api/refs/merge")
+def api_refs_merge(req):
+    """Свои пункты учреждения, совпадающие по названию с общими: программа сама их не объединяет."""
+    need_admin(req)
+    return {"merge": refs().merge_candidates()}
+
+
+@router.route("POST", "/api/refs/notice/dismiss")
+def api_refs_notice_dismiss(req):
+    need_admin(req)
+    refs().dismiss_notice()
     return {"ok": True}
 
 

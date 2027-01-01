@@ -201,7 +201,7 @@ class Migration174(unittest.TestCase):
             self.assertIn("dual", cols)
             self.assertIn("pc_room_id", cols)
             self.assertIn("plan", [r["name"] for r in d.q("PRAGMA table_info(classrooms)")])
-            self.assertEqual(d.val("SELECT value FROM meta WHERE key='schema'"), "10")
+            self.assertEqual(d.val("SELECT value FROM meta WHERE key='schema'"), "11")
             d.q("SELECT * FROM pc_seats")
             d.q("SELECT * FROM lesson_pcs")
             d.close()

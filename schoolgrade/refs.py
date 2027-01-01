@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Справочники СЮП (SchoolRefs) — общий модуль SchoolGrade и SchoolTest (файл одинаковый в обеих программах).
+"""Справочники (SchoolRefs) — общий модуль SchoolGrade и SchoolTest (файл одинаковый в обеих программах).
 
 Откуда берутся списки:
   * общий справочник — файл school_refs.json. Вместе с программой идёт копия (static/school_refs.json);
@@ -7,24 +7,85 @@
   * свои пункты учреждения — таблица ref_custom в базе программы. Обновление общего справочника их не трогает;
   * скрытые общие пункты — таблица ref_hidden (общий пункт удалить нельзя, только скрыть).
 
-Обновление: раз в сутки (когда администратор открывает программу) спрашиваем GitHub о последнем выпуске
-oo-syp/SchoolRefs. Новый файл кладём в refs/pending.json и показываем администратору: «Принять» или «Отклонить».
-Файл можно загрузить и вручную. После принятия ищем свои пункты, совпадающие по названию с новыми общими,
-и предлагаем их объединить: данные переносятся на общий пункт, свой удаляется.
+Обновление (2.1): при запуске программы и затем раз в сутки (в фоне, администратору открывать программу не нужно)
+спрашиваем GitHub о последнем выпуске oo-syp/SchoolRefs. Выпуск подписан ключом автора (school_refs.json.sig, Ed25519,
+тот же ключ, что и у выпусков программ). Выпуск с верной подписью при включённом переключателе «Устанавливать
+автоматически» (по умолчанию включён) ставится сам: администратору остаются запись в журнале действий и сообщение.
+Выпуск без подписи или с неверной подписью, а также любой выпуск при выключенном переключателе кладётся в
+refs/pending.json и ждёт решения администратора: «Принять» или «Отклонить». Файл можно загрузить и вручную.
+Свои пункты учреждения программа сама не объединяет: после установки она показывает администратору список совпадений
+по названию с новыми общими пунктами; данные переносятся на общий пункт только по его команде.
+
+Список «links» — адреса сервисов СЮП (страница программ, каталог тестов, форма техподдержки): у записи есть поле url.
+Принимаются только https:// и только узлы syp.by и его поддомены; иначе берётся встроенный адрес.
 
 Значения в базе программы хранятся названиями (как и раньше), поэтому «Заменить на…» — это замена текста
 в полях, перечисленных в usage (словарь «список → [(таблица, столбец)]» задаёт программа).
 """
+import base64
 import json
 import os
 import re
 import threading
 import time
+import urllib.parse
 import urllib.request
 
 REPO = "oo-syp/SchoolRefs"
 FILE_NAME = "school_refs.json"
+SIG_NAME = "school_refs.json.sig"
 CHECK_EVERY = 24 * 3600
+
+# адреса сервисов СЮП: ключ записи (ext_code в списке «links») → встроенный запасной адрес
+LINK_LIST = "links"
+LINK_DEFAULTS = {
+    "programs": "https://media.syp.by/programs/",
+    "tests_catalog": "https://media.syp.by/programs/tests",
+    "support": "https://id.syp.by/support.php",
+}
+ALLOWED_DOMAIN = "syp.by"
+
+
+def safe_url(u):
+    """Адрес, если он https:// и ведёт на syp.by или его поддомен; иначе пустая строка."""
+    u = str(u or "").strip()
+    if not u or len(u) > 300 or re.search(r"[\s\"'<>\\]", u):
+        return ""
+    try:
+        p = urllib.parse.urlsplit(u)
+        host, port = p.hostname, p.port
+    except ValueError:
+        return ""
+    if p.scheme != "https" or not host or p.username is not None or p.password is not None or port not in (None, 443):
+        return ""
+    host = host.lower().rstrip(".")
+    if host != ALLOWED_DOMAIN and not host.endswith("." + ALLOWED_DOMAIN):
+        return ""
+    return u
+
+
+def _links_of(d):
+    lst = (d or {}).get("lists", {}).get(LINK_LIST) or {}
+    return lst.get("items") or []
+
+
+def pick_link(d, key):
+    """Адрес из загруженного справочника d или '' (нет записи / адрес не прошёл проверку)."""
+    for it in _links_of(d):
+        if it.get("ext_code") == key and not it.get("obsolete"):
+            u = safe_url(it.get("url"))
+            if u:
+                return u
+    return ""
+
+
+def link_offline(data_dir, key):
+    """Адрес без базы данных (для окна программы): принятое обновление справочника или встроенный адрес."""
+    try:
+        with open(os.path.join(data_dir, "refs", FILE_NAME), "r", encoding="utf-8") as f:
+            return pick_link(json.load(f), key) or LINK_DEFAULTS[key]
+    except (OSError, ValueError):
+        return LINK_DEFAULTS[key]
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS ref_custom (
@@ -57,7 +118,7 @@ def norm(s):
 
 
 def validate(d):
-    """Проверяет, что это файл справочника СЮП; возвращает его же."""
+    """Проверяет, что это файл справочника; возвращает его же."""
     if not isinstance(d, dict) or d.get("format") != "schoolrefs":
         raise RefsError("Это не файл справочника SchoolRefs (нет признака format: schoolrefs).")
     if int(d.get("schema") or 0) != 1:
@@ -70,6 +131,9 @@ def validate(d):
         for it in lst["items"]:
             if not isinstance(it, dict) or not it.get("code") or not it.get("name"):
                 raise RefsError("В списке «%s» есть пункт без кода или названия." % key)
+            if it.get("url") and not safe_url(it.get("url")):
+                raise RefsError("В списке «%s» у пункта %s адрес не прошёл проверку: допустимы только https:// и узлы %s."
+                                % (key, it.get("code"), ALLOWED_DOMAIN))
     return d
 
 
@@ -80,7 +144,11 @@ class Refs(object):
         self.db, self.data_dir, self.static_dir = db, data_dir, static_dir
         self.app_name, self.app_version = app_name, app_version
         self.usage = usage or {}
+        self.public_key = None      # открытый ключ Ed25519 (hex); None — взять из release_key.py программы
+        self.opener = None          # для тестов: замена urllib.request.urlopen
         self.lock = threading.Lock()
+        self._op = threading.RLock()
+        self._started = False
         self._cache = None          # (ключ файла, данные)
         self._checking = False
         for stmt in SCHEMA_SQL.split(";"):
@@ -132,6 +200,18 @@ class Refs(object):
             return d
         return None
 
+    # ------------------------------------------------------------ адреса сервисов СЮП
+    def link(self, key, default=None):
+        """Адрес сервиса из списка «links»; нет списка или адрес не прошёл проверку — встроенный адрес на syp.by."""
+        try:
+            u = pick_link(self.data(), key)
+        except Exception:  # noqa — справочник не должен мешать открытию ссылки
+            u = ""
+        return u or default or LINK_DEFAULTS.get(key, "")
+
+    def links(self):
+        return dict((k, self.link(k)) for k in LINK_DEFAULTS)
+
     # ------------------------------------------------------------ чтение списков
     def country(self):
         c = self.db.get_setting("country", "BY") or "BY"
@@ -141,6 +221,8 @@ class Refs(object):
         d = self.data()
         out = []
         for key, lst in d["lists"].items():
+            if key == LINK_LIST:
+                continue
             out.append({"key": key, "title": lst.get("title") or key, "description": lst.get("description") or ""})
         return out
 
@@ -195,8 +277,13 @@ class Refs(object):
                 "countries": d.get("countries") or {"BY": "Беларусь", "RU": "Россия"},
                 "source": "update" if os.path.exists(self._path_local()) and
                           (self._read(self._path_local()) or {}).get("version") == d.get("version") else "bundled",
-                "pending": {"version": p["version"], "date": p.get("date"), "notes": p.get("notes", "")} if p else None,
+                "pending": {"version": p["version"], "date": p.get("date"), "notes": p.get("notes", ""),
+                            "signed": bool(p.get("_signed"))} if p else None,
                 "auto_check": bool(self.db.get_setting("refs_auto_check", True)),
+                "auto_install": bool(self.db.get_setting("refs_auto_install", True)),
+                "signature_check": bool(self._public_key()),
+                "notice": self.notice_for_user(),
+                "links": self.links(),
                 "last_check": self.db.get_setting("refs_last_check", "") or "",
                 "last_error": self.db.get_setting("refs_last_error", "") or "",
                 "declined": self.db.get_setting("refs_declined", "") or "",
@@ -234,7 +321,7 @@ class Refs(object):
     # ------------------------------------------------------------ свои пункты
     def add_custom(self, key, name, extra=None, user=""):
         name = re.sub(r"\s+", " ", str(name or "")).strip()
-        if key not in self.data()["lists"]:
+        if key not in self.data()["lists"] or key == LINK_LIST:
             raise RefsError("Нет такого списка.")
         if not name or len(name) > 200:
             raise RefsError("Укажите название пункта (до 200 знаков).")
@@ -315,8 +402,30 @@ class Refs(object):
                     break
         return out
 
+    # ------------------------------------------------------------ подпись выпуска
+    def _public_key(self):
+        if self.public_key is not None:
+            return self.public_key
+        try:
+            from . import release_key
+            return release_key.PUBLIC_KEY or ""
+        except Exception:  # noqa
+            return ""
+
+    def verify_signature(self, raw, sig_data):
+        """True, если sig_data (base64) — подпись Ed25519 ключа автора под байтами raw. Нет ключа или подписи — False."""
+        pub_hex = self._public_key()
+        if not pub_hex or not raw or not sig_data:
+            return False
+        try:
+            from . import updsign
+            return bool(updsign.verify(bytes.fromhex(pub_hex), raw, base64.b64decode(sig_data.strip())))
+        except Exception:  # noqa — повреждённая подпись = неверная подпись
+            return False
+
     # ------------------------------------------------------------ обновление общего справочника
     def _install(self, d):
+        d = dict((k, v) for k, v in d.items() if k not in ("_signed", "notes"))
         os.makedirs(self.dir, exist_ok=True)
         tmp = self._path_local() + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
@@ -325,26 +434,27 @@ class Refs(object):
         with self.lock:
             self._cache = None
 
-    def accept_pending(self):
-        p = self.pending()
-        if not p:
-            raise RefsError("Нет обновления, ожидающего решения.")
-        self._install(p)
+    def _drop_pending(self):
         try:
             os.remove(self._path_pending())
         except OSError:
             pass
-        self.db.set_setting("refs_declined", "")
-        return {"version": p["version"], "merge": self.merge_candidates()}
+
+    def accept_pending(self):
+        with self._op:
+            p = self.pending()
+            if not p:
+                raise RefsError("Нет обновления, ожидающего решения.")
+            self._install(p)
+            self._drop_pending()
+            self.db.set_setting("refs_declined", "")
+            return {"version": p["version"], "merge": self.merge_candidates()}
 
     def decline_pending(self):
         p = self.pending()
         if p:
             self.db.set_setting("refs_declined", p["version"])
-        try:
-            os.remove(self._path_pending())
-        except OSError:
-            pass
+        self._drop_pending()
         return True
 
     def upload(self, d):
@@ -353,16 +463,45 @@ class Refs(object):
         cur = self.data()["version"]
         if version_tuple(d["version"]) < version_tuple(cur):
             raise RefsError("Загруженный выпуск %s старее действующего %s." % (d["version"], cur))
-        self._install(d)
-        try:
-            os.remove(self._path_pending())
-        except OSError:
-            pass
+        with self._op:
+            self._install(d)
+            self._drop_pending()
         return {"version": d["version"], "merge": self.merge_candidates()}
 
+    def auto_install_on(self):
+        return bool(self.db.get_setting("refs_auto_install", True))
+
+    def _auto_install(self, d):
+        """Ставит подписанный выпуск без участия администратора; оставляет запись в журнале и сообщение."""
+        with self._op:
+            self._install(d)
+            self._drop_pending()
+            self.db.set_setting("refs_declined", "")
+            n = len(self.merge_candidates())
+            self.db.set_setting("refs_auto_notice", {"version": d["version"], "date": d.get("date") or "",
+                                                     "at": time.strftime("%Y-%m-%d %H:%M"), "merge": n})
+            try:
+                self.db.audit(None, "", "refs_auto_installed", {"version": d["version"], "merge": n})
+            except Exception:  # noqa
+                pass
+
+    def notice_for_user(self):
+        """Сообщение администратору: справочник обновлён автоматически (пока не нажал «Понятно»)."""
+        n = self.db.get_setting("refs_auto_notice", None)
+        if isinstance(n, dict) and n.get("version"):
+            n = dict(n)
+            n["merge"] = len(self.merge_candidates())
+            return n
+        return None
+
+    def dismiss_notice(self):
+        self.db.set_setting("refs_auto_notice", "")
+        return True
+
     def check_remote(self, timeout=10, opener=None, force=False):
-        """Спрашивает GitHub о последнем выпуске; новый файл сохраняет как ожидающий решения администратора."""
-        op = opener or urllib.request.urlopen
+        """Спрашивает GitHub о последнем выпуске. Выпуск с верной подписью при включённой автоустановке ставится сам,
+        иначе сохраняется как ожидающий решения администратора."""
+        op = opener or self.opener or urllib.request.urlopen
         ua = {"User-Agent": "%s/%s" % (self.app_name, self.app_version), "Accept": "application/vnd.github+json"}
         self.db.set_setting("refs_last_check", time.strftime("%Y-%m-%d %H:%M"))
         try:
@@ -376,24 +515,35 @@ class Refs(object):
             if not force and tag == (self.db.get_setting("refs_declined", "") or ""):
                 self.db.set_setting("refs_last_error", "")
                 return {"newer": False, "latest": tag, "declined": True}
-            asset = None
+            urls = {}
             for a in info.get("assets") or []:
-                if str(a.get("name", "")).lower() == FILE_NAME:
-                    asset = a
-                    break
-            url = asset["browser_download_url"] if asset else \
-                "https://raw.githubusercontent.com/%s/%s/%s" % (REPO, info.get("tag_name"), FILE_NAME)
+                urls[str(a.get("name", "")).lower()] = a.get("browser_download_url")
+            raw_base = "https://raw.githubusercontent.com/%s/%s/" % (REPO, info.get("tag_name"))
+            url = urls.get(FILE_NAME) or raw_base + FILE_NAME
             with op(urllib.request.Request(url, headers={"User-Agent": ua["User-Agent"]}), timeout=timeout * 3) as r:
                 raw = r.read(20 * 1024 * 1024 + 1)
             if len(raw) > 20 * 1024 * 1024:
                 raise RefsError("Файл справочника слишком большой.")
             d = validate(json.loads(raw.decode("utf-8")))
+            sig = b""
+            if self._public_key():
+                try:
+                    with op(urllib.request.Request(urls.get(SIG_NAME) or raw_base + SIG_NAME,
+                                                   headers={"User-Agent": ua["User-Agent"]}), timeout=timeout) as r:
+                        sig = r.read(4096)
+                except Exception:  # noqa — подписи нет: выпуск будет ждать решения администратора
+                    sig = b""
+            d.pop("_signed", None)      # признак ставит только программа, из чужого файла он не берётся
+            d["_signed"] = self.verify_signature(raw, sig)
             d.setdefault("notes", (info.get("body") or "").strip()[:4000])
+            self.db.set_setting("refs_last_error", "")
+            if d["_signed"] and self.auto_install_on():
+                self._auto_install(d)
+                return {"newer": True, "latest": d["version"], "installed": True}
             os.makedirs(self.dir, exist_ok=True)
             with open(self._path_pending(), "w", encoding="utf-8") as f:
                 json.dump(d, f, ensure_ascii=False)
-            self.db.set_setting("refs_last_error", "")
-            return {"newer": True, "latest": d["version"]}
+            return {"newer": True, "latest": d["version"], "signed": d["_signed"]}
         except RefsError as e:
             self.db.set_setting("refs_last_error", str(e))
             raise
@@ -402,12 +552,12 @@ class Refs(object):
             self.db.set_setting("refs_last_error", msg)
             raise RefsError(msg)
 
-    def auto_check(self):
-        """Раз в сутки — в фоне, не задерживая ответ; вызывается, когда администратор открывает программу."""
+    def auto_check(self, startup=False):
+        """В фоне, не задерживая ответ: раз в сутки (при запуске программы — сразу). Учитывает «Проверять автоматически»."""
         if self._checking or not self.db.get_setting("refs_auto_check", True):
             return False
         last = self.db.get_setting("refs_last_check_ts", 0) or 0
-        if time.time() - float(last) < CHECK_EVERY:
+        if not startup and time.time() - float(last) < CHECK_EVERY:
             return False
         self._checking = True
         self.db.set_setting("refs_last_check_ts", time.time())
@@ -422,10 +572,29 @@ class Refs(object):
         threading.Thread(target=run, daemon=True).start()
         return True
 
+    def start_background(self, first_delay=20, every=3600):
+        """Запуск при старте программы: первая проверка через first_delay секунд, затем раз в час спрашиваем,
+        не прошли ли сутки (сама проверка идёт раз в сутки). Администратору открывать программу не нужно."""
+        if self._started:
+            return False
+        self._started = True
+
+        def loop():
+            time.sleep(first_delay)
+            first = True
+            while True:
+                try:
+                    self.auto_check(startup=first)
+                except Exception:  # noqa
+                    pass
+                first = False
+                time.sleep(every)
+        threading.Thread(target=loop, daemon=True).start()
+        return True
+
     def pending_for_user(self):
         """Показывать администратору новость об обновлении, если он её ещё не отклонил."""
         p = self.pending()
         if not p or p["version"] == (self.db.get_setting("refs_declined", "") or ""):
             return None
-        return {"version": p["version"], "date": p.get("date")}
-
+        return {"version": p["version"], "date": p.get("date"), "signed": bool(p.get("_signed"))}

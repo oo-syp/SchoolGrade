@@ -10,7 +10,7 @@ import sqlite3
 import threading
 import time
 
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
@@ -500,6 +500,9 @@ class Database(object):
                 if not has_col(t, c):
                     self.conn.execute("ALTER TABLE %s ADD COLUMN %s %s" % (t, c, ddl))
             self.conn.execute("UPDATE meta SET value='10' WHERE key='schema'")
+        if cur < 11:
+            # 2.1: код справочника у предмета, поля учащихся и классов из справочников (колонки добавляет _ensure_cols)
+            self.conn.execute("UPDATE meta SET value='11' WHERE key='schema'")
 
     # 2.0: колонки, которые добавляются и в новую, и в старую базу (проверяются при каждом открытии)
     EXTRA_COLS = (
@@ -507,6 +510,12 @@ class Database(object):
         ("staff", "chair_id", "INTEGER"),              # кафедра (цикловая комиссия) преподавателя
         ("users", "unit_id", "INTEGER"),               # подразделение декана / заведующего кафедрой
         ("subjects", "chair_id", "INTEGER"),           # кафедра дисциплины
+        ("subjects", "ref_code", "TEXT NOT NULL DEFAULT ''"),           # 2.1: код пункта справочника предметов
+        ("students", "dev_disorder", "TEXT DEFAULT ''"),               # 2.1: нарушение развития (справочник)
+        ("students", "disability_group", "TEXT DEFAULT ''"),           # 2.1: группа инвалидности (справочник)
+        ("classes", "class_type", "TEXT DEFAULT ''"),                  # 2.1: тип класса (справочник)
+        ("classes", "study_level", "TEXT DEFAULT ''"),                 # 2.1: уровень изучения предметов (справочник)
+        ("classes", "edu_level", "TEXT DEFAULT ''"),                   # 2.1: ступень образования (справочник)
     )
 
     def _ensure_cols(self):

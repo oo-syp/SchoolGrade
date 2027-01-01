@@ -172,7 +172,7 @@ def check_file(path, name, sums_data, sig_data, public_hex, github_digest=None):
     except (ValueError, TypeError):
         raise SignError("Подпись выпуска повреждена. Обновление не установлено.")
     if not verify(pub, sums_data, sig):
-        raise SignError("Подпись выпуска не совпадает с ключом СЮП. Обновление не установлено.")
+        raise SignError("Подпись выпуска не совпадает с ключом автора. Обновление не установлено.")
     want = parse_sums(sums_data).get(name)
     if not want:
         raise SignError("Архива %s нет в подписанном списке. Обновление не установлено." % name)
